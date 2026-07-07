@@ -1,0 +1,1192 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX } from './terrain.js';
+import { Car } from './car.js';
+import { Convoy } from './convoy.js';
+import { WaterSystem, jetElevation } from './water.js';
+import { Canadair, DropMarker } from './canadair.js';
+import { TrackSystem, DustSystem } from './tracks.js';
+import { FireSystem } from './fire.js';
+import { Brigade } from './brigade.js';
+import { Hud } from './hud.js';
+import { settings, SettingsUI } from './settings.js';
+import { Helicopter } from './heli.js';
+import { LightningSystem, PaintZone } from './rts.js';
+
+// --- Rendu ---
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.35;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const horizonColor = new THREE.Color('#eaf1ea');
+scene.fog = new THREE.Fog(horizonColor, 90, 420); // brume repoussée : les massifs se voient venir de loin
+
+// FOV réduit : moins « grand angle jouet », les arbres paraissent plus imposants.
+// far assez grand pour englober le dôme de ciel (rayon 800), sinon il est coupé → écran noir.
+const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 1400);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  gradePass.uniforms.texel.value.set(1 / window.innerWidth, 1 / window.innerHeight);
+});
+
+// --- Ciel : dôme en dégradé zénith → horizon ---
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 24, 12),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      top: { value: new THREE.Color('#8fc6ef') },
+      bottom: { value: horizonColor },
+    },
+    vertexShader: /* glsl */ `
+      varying float vY;
+      void main() {
+        vY = normalize(position).y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 top;
+      uniform vec3 bottom;
+      varying float vY;
+      void main() {
+        float t = pow(max(vY, 0.0), 0.55);
+        gl_FragColor = vec4(mix(bottom, top, t), 1.0);
+      }
+    `,
+  })
+);
+sky.scale.setScalar(800);
+sky.frustumCulled = false;
+scene.add(sky);
+
+// --- Lumières ---
+const sun = new THREE.DirectionalLight('#ffe7bd', 2.1); // soleil doré, chaud
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -90;
+sun.shadow.camera.right = 90;
+sun.shadow.camera.top = 90;
+sun.shadow.camera.bottom = -90;
+sun.shadow.camera.near = 10;
+sun.shadow.camera.far = 350;
+sun.shadow.radius = 4;          // bords d'ombre doux (PCFSoft)
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.9;
+scene.add(sun, sun.target);
+// Remplissage d'ambiance généreux : ciel bleu doux dessus, rebond vert tendre
+// dessous → les ombres restent claires et colorées, jamais noires (look Tiny Glade)
+const hemi = new THREE.HemisphereLight('#dcefff', '#9ab86a', 1.7);
+scene.add(hemi);
+
+// --- Nuages cartoon : des patates blanches qui se répètent autour du joueur ---
+const CLOUD_TILE = 700;
+const cloudRng = (() => { let s = 42; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+const cloudDefs = [];
+for (let i = 0; i < 14; i++) {
+  const lx = (cloudRng() - 0.5) * CLOUD_TILE;
+  const lz = (cloudRng() - 0.5) * CLOUD_TILE;
+  const y = 65 + cloudRng() * 45;
+  for (let b = 0; b < 3; b++) {
+    cloudDefs.push({
+      lx: lx + (cloudRng() - 0.5) * 16,
+      lz: lz + (cloudRng() - 0.5) * 8,
+      y: y + (cloudRng() - 0.5) * 3,
+      sx: 6 + cloudRng() * 9,
+      sy: 2.2 + cloudRng() * 1.8,
+      sz: 4 + cloudRng() * 5,
+    });
+  }
+}
+const clouds = new THREE.InstancedMesh(
+  new THREE.IcosahedronGeometry(1, 0),
+  new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    flatShading: true,
+    emissive: '#dfeef7',
+    emissiveIntensity: 0.55,
+  }),
+  cloudDefs.length
+);
+scene.add(clouds);
+const cloudDummy = new THREE.Object3D();
+
+function updateClouds(cx, cz) {
+  for (let i = 0; i < cloudDefs.length; i++) {
+    const d = cloudDefs[i];
+    cloudDummy.position.set(
+      d.lx + Math.round((cx - d.lx) / CLOUD_TILE) * CLOUD_TILE,
+      d.y,
+      d.lz + Math.round((cz - d.lz) / CLOUD_TILE) * CLOUD_TILE
+    );
+    cloudDummy.scale.set(d.sx, d.sy, d.sz);
+    cloudDummy.updateMatrix();
+    clouds.setMatrixAt(i, cloudDummy.matrix);
+  }
+  clouds.instanceMatrix.needsUpdate = true;
+}
+
+// --- Post-processing : AO (GTAO) + bloom doux + étalonnage + vignette ---
+// Cible multi-échantillonnée (MSAA 4×) + HDR demi-flottant : bords nets et
+// dégradés de bloom sans banding.
+const rtSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+const composerTarget = new THREE.WebGLRenderTarget(rtSize.x, rtSize.y, {
+  samples: 4,
+  type: THREE.HalfFloatType,
+});
+const composer = new EffectComposer(renderer, composerTarget);
+composer.addPass(new RenderPass(scene, camera));
+
+// Occlusion ambiante : contact d'ombre au pied des arbres, dans l'herbe et les
+// ornières → ancre les objets au sol, donne du volume (touche Tiny Glade).
+const gtao = new GTAOPass(scene, camera, rtSize.x, rtSize.y);
+gtao.output = GTAOPass.OUTPUT.Default;
+gtao.updateGtaoMaterial({ radius: 0.4, distanceExponent: 1.0, thickness: 1.0, scale: 1.0, samples: 16 });
+composer.addPass(gtao);
+
+const bloom = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.35, // intensité
+  0.7,  // rayon
+  0.82  // seuil : seuls les hautes lumières (ciel, phares) rayonnent
+);
+composer.addPass(bloom);
+
+const gradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    texel: { value: new THREE.Vector2(1 / window.innerWidth, 1 / window.innerHeight) },
+    saturation: { value: 1.1 },
+    contrast: { value: 1.0 },
+    sharpen: { value: 0.35 },
+    vignette: { value: 0.16 },
+    warm: { value: new THREE.Color('#fff6ea') },
+    cool: { value: new THREE.Color('#eef3ff') },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 texel;
+    uniform float saturation, contrast, sharpen, vignette;
+    uniform vec3 warm, cool;
+    varying vec2 vUv;
+    void main() {
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      // Netteté (unsharp mask) : contre le flou d'interpolation, pique le détail
+      vec3 blur = (
+        texture2D(tDiffuse, vUv + vec2(texel.x, 0.0)).rgb +
+        texture2D(tDiffuse, vUv - vec2(texel.x, 0.0)).rgb +
+        texture2D(tDiffuse, vUv + vec2(0.0, texel.y)).rgb +
+        texture2D(tDiffuse, vUv - vec2(0.0, texel.y)).rgb) * 0.25;
+      c += (c - blur) * sharpen;
+      float l = dot(c, vec3(0.299, 0.587, 0.114));
+      c = mix(vec3(l), c, saturation);                   // punch de saturation
+      c = (c - 0.5) * contrast + 0.5;                    // contraste doux
+      c *= mix(cool, warm, smoothstep(0.15, 0.85, l));   // split-tone : ombres froides, lumières chaudes
+      float d = distance(vUv, vec2(0.5));
+      c *= mix(1.0, smoothstep(0.95, 0.25, d), vignette);
+      gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+    }
+  `,
+};
+const gradePass = new ShaderPass(gradeShader);
+composer.addPass(gradePass);
+
+// OutputPass : tone mapping ACES + conversion sRGB en fin de chaîne.
+// Sans lui, la sortie du composer reste en linéaire → image sombre et délavée.
+composer.addPass(new OutputPass());
+
+// --- Monde ---
+const terrain = new ChunkManager(scene);
+const car = new Car(scene);
+terrain.update(car.pos.x, car.pos.z, 100); // pré-génère tout autour du spawn
+const water = new WaterSystem(scene);
+const fire = new FireSystem(scene, terrain);
+water.fire = fire; // chaque impact d'eau humidifie/éteint les cellules du feu
+const convoy = new Convoy(scene);
+convoy.fire = fire; // nécessaire au mode pompier autonome (A/E + X)
+const brigade = new Brigade(scene);
+const canadair = new Canadair(scene);
+const canadair2 = new Canadair(scene); // 2e appareil : passages doubles
+const canadairAI = new Canadair(scene); // appareil de la sécurité civile (IA)
+const heli = new Helicopter(scene);     // hélico bombardier d'eau (outil 3)
+const lightning = new LightningSystem(scene); // foudre de l'outil 4
+const paint = new PaintZone(scene);     // zone peinte de l'outil 3
+const dropMarker = new DropMarker(scene);
+const tracks = new TrackSystem(scene);
+const dust = new DustSystem(scene);
+
+// --- Entrées clavier (e.code = position physique → AZERTY et QWERTY) ---
+const keys = new Set();
+// Renfort sélectionné pendant qu'on maintient A (KeyQ, clavier AZERTY) ou E.
+// W (KeyZ en physique, lettre W sur AZERTY) : TOUS les renforts à la fois.
+function heldEscort() {
+  if (!convoy.active) return null;
+  if (keys.has('KeyZ')) return 'all';
+  if (keys.has('KeyQ')) return 0;
+  if (keys.has('KeyE')) return 1;
+  return null;
+}
+
+// Indices des renforts visés par la sélection ('all' → toute l'unité)
+function escortIndices(sel) {
+  if (sel === 'all') return convoy.trucks.map((_, i) => i);
+  return [sel];
+}
+
+window.addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  const sel = heldEscort();
+  // Vue aérienne : choix d'outil (1-4), désélection, ordres sur la sélection
+  if (commandMode) {
+    if (e.code === 'Digit1') cmdTool = 1;
+    if (e.code === 'Digit2') cmdTool = 2;
+    if (e.code === 'Digit3') cmdTool = 3;
+    if (e.code === 'Digit4') cmdTool = 4;
+    if (e.code === 'Escape') {
+      // Échap : annule d'abord l'action en cours, sinon désélectionne
+      if (drawingDrop || painting) cancelCmdAction();
+      else clearSelection();
+    }
+    if (!e.repeat && rtsSelection.length
+        && (e.code === 'KeyT' || e.code === 'KeyX' || e.code === 'KeyR')) {
+      rtsCommand(e.code);
+      return;
+    }
+  }
+  if (e.code === 'KeyR') {
+    if (sel !== null) {
+      for (const i of escortIndices(sel)) convoy.orderReturn(i); // rappel au convoi
+    } else if (!commandMode) {
+      car.reset();
+      if (convoy.active) convoy.reform(car); // les renforts se remettent en file
+    }
+  }
+  if (e.code === 'KeyT' && !e.repeat && sel !== null) for (const i of escortIndices(sel)) convoy.toggleLance(i);
+  if (e.code === 'KeyX' && !e.repeat && sel !== null) for (const i of escortIndices(sel)) convoy.toggleAuto(i);
+  if (e.code === 'KeyB' && !e.repeat) {
+    brigade.toggle(fire, car.pos); // renfort global
+    hud.radioMessage(brigade.active
+      ? 'Toutes unités secteur, convergence sur foyer'
+      : 'Renforts secteur désengagés');
+  }
+  if (e.code === 'KeyH' && !e.repeat) hud.toggleControls(); // masquer/afficher les commandes
+  if (e.code === 'KeyG' && !e.repeat) {
+    car.toggleBeacons();
+    convoy.setBeacons(car.beaconsOn); // gyros synchronisés sur le leader
+  }
+  if (e.code === 'KeyC' && !e.repeat) {
+    convoy.toggle(car); // appeler/renvoyer les renforts
+    hud.radioMessage(convoy.active ? 'Renfort demandé, on arrive' : 'Bien reçu, retour à la base');
+  }
+  // F : départ de feu sous le curseur (bac à sable — marche aussi en vue aérienne)
+  if (e.code === 'KeyF' && !e.repeat && raymarchCursor(orderPt, 500)) {
+    fire.ignite(orderPt.x, orderPt.z);
+  }
+  if (e.code === 'KeyV' && !e.repeat) {
+    // Vue de commandement Canadair : dézoom aérien, on trace la ligne au clic
+    if (commandMode) exitCommandMode();
+    else {
+      commandMode = true;
+      aiming = false;
+      firing = false;
+      dragging = false;
+      cmdPanX = 0;
+      cmdPanZ = 0;
+      cmdAlt = 215;
+      cmdTool = 1;
+    }
+  }
+  if (['ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+
+function readInput() {
+  let throttle = 0;
+  let steer = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) throttle += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) throttle -= 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) steer += 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) steer -= 1;
+  return { throttle, steer, handbrake: keys.has('Space') };
+}
+
+// --- Caméra orbitale : clic gauche = tourner autour, molette = zoom (borné) ---
+const camPos = new THREE.Vector3();
+const camLook = new THREE.Vector3();
+const tmp = new THREE.Vector3();
+
+const CAM_MIN_DIST = 5;
+const CAM_MAX_DIST = 26;
+let camDist = 10;
+let camYaw = car.heading;   // direction regardée, en coordonnées monde
+let camPitch = 0.42;        // élévation au-dessus de l'horizon (rad)
+let dragging = false;
+let idleTime = 0;           // temps écoulé depuis la dernière action souris
+
+const canvas = renderer.domElement;
+
+// --- Lance à eau : clic droit maintenu = viser (le canon suit le curseur),
+// clic gauche pendant la visée = arroser. Clic gauche seul reste la caméra. ---
+const mouseNdc = new THREE.Vector2();
+const raycaster = new THREE.Raycaster();
+let aiming = false;
+let firing = false;
+let aimValid = false;
+const aimPoint = new THREE.Vector3();
+const tipPos = new THREE.Vector3();
+const tipDir = new THREE.Vector3();
+const basePos = new THREE.Vector3();
+
+// Réticule posé sur le terrain au point visé
+function makeRing(color, rIn, rOut) {
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(rIn, rOut, 24),
+    new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.85,
+      side: THREE.DoubleSide, depthWrite: false,
+    })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.visible = false;
+  scene.add(ring);
+  return ring;
+}
+const aimRing = makeRing('#cfeaff', 0.55, 0.8);
+// Marqueurs d'ordres des renforts : sélection (blanc), destination (bleu),
+// cible d'arrosage (orange) — un jeu de rings par renfort
+const selRing = makeRing('#ffffff', 1.9, 2.3);
+const gotoRings = [makeRing('#7ec8ff', 0.7, 1.05), makeRing('#7ec8ff', 0.7, 1.05)];
+const waterRings = [makeRing('#ffb35c', 0.7, 1.05), makeRing('#ffb35c', 0.7, 1.05)];
+const cursorRing = makeRing('#ffffff', 0.35, 0.55);   // suit le curseur pendant A/E
+const confirmRing = makeRing('#ffffff', 0.5, 0.72);   // pulse de confirmation d'ordre
+const orderPt = new THREE.Vector3();
+const cursorPt = new THREE.Vector3();
+let escortAim = null;    // renfort(s) dont on pilote la lance au clic droit maintenu (index ou 'all')
+let confirmT = 1e9;      // âge de l'animation de confirmation
+
+function confirmAt(p, color) {
+  confirmRing.material.color.set(color);
+  confirmRing.position.set(p.x, heightAt(p.x, p.z) + 0.2, p.z);
+  confirmT = 0;
+}
+
+// --- Mode commandement Canadair (touche V) : vue aérienne, clic droit glissé
+// pour tracer la ligne de largage, clic gauche pour déplacer la vue, molette
+// pour zoomer ; l'avion arrive du brouillard ---
+let commandMode = false;
+let drawingDrop = false;
+let dropOrdered = false;
+let panning = false;         // clic droit glissé : déplacer la vue aérienne
+let panMoved = 0;            // distingue tap (ordre) et drag (pan) au clic droit
+let cmdPanX = 0, cmdPanZ = 0; // décalage de la caméra de commandement
+let cmdAlt = 215;            // altitude de la vue aérienne (zoom molette)
+const CMD_ALT_MIN = 95, CMD_ALT_MAX = 360;
+let cmdTool = 1;             // outil actif : 1 sélection · 2 Canadair · 3 hélico · 4 feu
+const rtsSelection = [];     // camions sélectionnés (outil 1)
+let painting = false;        // zone hélico en cours de peinture
+let dropWidth = 6.5;
+let mouseCX = 0, mouseCY = 0; // position écran du curseur (badge cooldown)
+const dropA = new THREE.Vector3();
+const dropB = new THREE.Vector3();
+const commandFocus = new THREE.Vector3();
+const strikeA = new THREE.Vector3(), strikeB = new THREE.Vector3();
+
+function strikeReady() {
+  return canadair.ready && canadair2.ready;
+}
+
+// --- Canadair IA (sécurité civile) : n'intervient que si l'incendie est
+// vraiment gros, et pas trop souvent — le gros du travail reste au joueur ---
+const AI_STRIKE_MIN_CELLS = 90;
+let aiStrikeCooldown = 60; // délai avant la toute première intervention
+const aiDropA = new THREE.Vector3();
+const aiDropB = new THREE.Vector3();
+
+function updateAICanadair(dt) {
+  canadairAI.update(dt, water);
+  aiStrikeCooldown = Math.max(0, aiStrikeCooldown - dt);
+  if (aiStrikeCooldown === 0 && aiCanadairEnabled && canadairAI.ready
+      && fire.info.burning > AI_STRIKE_MIN_CELLS
+      && fire.dropLine(aiDropA, aiDropB)) {
+    canadairAI.requestDrop(aiDropA, aiDropB);
+    aiStrikeCooldown = 150 + Math.random() * 90; // au mieux toutes les 2,5 à 4 min
+  }
+}
+
+// Lance la frappe : simple = un avion sur la ligne ; double = deux avions sur
+// deux lignes parallèles, le second décalé de ~85 m derrière (il passe
+// quelques secondes après le premier, comme en vrai)
+function orderStrike(a, b, dbl) {
+  if (!strikeReady()) return false;
+  if (!dbl) return canadair.requestDrop(a, b);
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const len = Math.hypot(dx, dz) || 1;
+  const px = (-dz / len) * 3.6, pz = (dx / len) * 3.6;
+  strikeA.set(a.x - px, a.y, a.z - pz);
+  strikeB.set(b.x - px, b.y, b.z - pz);
+  if (!canadair.requestDrop(strikeA, strikeB)) return false;
+  strikeA.set(a.x + px, a.y, a.z + pz);
+  strikeB.set(b.x + px, b.y, b.z + pz);
+  canadair2.requestDrop(strikeA, strikeB, 85);
+  return true;
+}
+
+// --- Sélection RTS (outil 1) : n'importe quel camion IA, Maj = plusieurs ---
+const rtsRings = []; // anneaux sous les camions sélectionnés (pool extensible)
+const rtsOrderPt = new THREE.Vector3();
+
+function rtsRing(i) {
+  while (rtsRings.length <= i) rtsRings.push(makeRing('#9fe0ff', 1.7, 2.05));
+  return rtsRings[i];
+}
+
+function hideRtsRings() {
+  for (const r of rtsRings) r.visible = false;
+}
+
+function clearSelection() {
+  rtsSelection.length = 0;
+  hideRtsRings();
+}
+
+// Camion IA le plus proche du point cliqué (vue de haut : 7 m de tolérance)
+function pickTruckAt(p) {
+  let best = null;
+  let bd = 7;
+  const check = (t) => {
+    const d = Math.hypot(t.pos.x - p.x, t.pos.z - p.z);
+    if (d < bd) { bd = d; best = t; }
+  };
+  convoy.forEach(check);
+  brigade.forEach(check);
+  return best;
+}
+
+// Dispatch d'un ordre vers le bon système (escorte du convoi ou brigade)
+function rtsOrderGoto(p) {
+  rtsSelection.forEach((t, i) => {
+    // Éventail : à plusieurs, chacun vise un point décalé (pas d'empilement)
+    const a = (i / rtsSelection.length) * Math.PI * 2;
+    const off = rtsSelection.length > 1 ? 7 : 0;
+    rtsOrderPt.set(p.x + Math.sin(a) * off, p.y, p.z + Math.cos(a) * off);
+    const ci = convoy.trucks.indexOf(t);
+    if (ci >= 0) convoy.orderGoto(ci, rtsOrderPt);
+    else brigade.orderGoto(t, rtsOrderPt);
+  });
+  confirmAt(p, '#7ec8ff');
+}
+
+function rtsOrderWater(p) {
+  for (const t of rtsSelection) {
+    const ci = convoy.trucks.indexOf(t);
+    if (ci >= 0) convoy.orderWater(ci, p);
+    else brigade.orderWater(t, p);
+  }
+  confirmAt(p, '#ffb35c');
+}
+
+// Ordre contextuel au clic droit : sur le feu = arroser, ailleurs = y aller
+function rtsOrderSmart(p) {
+  for (const c of fire.active) {
+    if ((c.x - p.x) ** 2 + (c.z - p.z) ** 2 < 12 * 12) {
+      rtsOrderWater(p);
+      return;
+    }
+  }
+  rtsOrderGoto(p);
+}
+
+// Annule l'action gauche en cours (tracé Canadair / peinture hélico)
+function cancelCmdAction() {
+  if (drawingDrop) { drawingDrop = false; dropMarker.hide(); }
+  if (painting) { painting = false; paint.clear(); }
+}
+
+// T / X / R sur la sélection (mêmes touches que le mode A/E)
+function rtsCommand(code) {
+  for (const t of rtsSelection) {
+    const ci = convoy.trucks.indexOf(t);
+    if (code === 'KeyT') { if (ci >= 0) convoy.toggleLance(ci); else brigade.toggleLance(t); }
+    else if (code === 'KeyX') { if (ci >= 0) convoy.toggleAuto(ci); else brigade.resume(t); }
+    else if (code === 'KeyR') { if (ci >= 0) convoy.orderReturn(ci); else brigade.resume(t); }
+  }
+}
+
+// Cherche le point du terrain sous le curseur : marche le long du rayon
+// caméra jusqu'à passer sous le sol, puis raffine par bissection.
+function raymarchCursor(out, maxT = 160) {
+  raycaster.setFromCamera(mouseNdc, camera);
+  const o = raycaster.ray.origin;
+  const dir = raycaster.ray.direction;
+  let prevT = 0;
+  for (let t = 2; t <= maxT; t += 2) {
+    if (o.y + dir.y * t < heightAt(o.x + dir.x * t, o.z + dir.z * t)) {
+      let a = prevT, b = t;
+      for (let k = 0; k < 6; k++) {
+        const mid = (a + b) / 2;
+        if (o.y + dir.y * mid < heightAt(o.x + dir.x * mid, o.z + dir.z * mid)) b = mid;
+        else a = mid;
+      }
+      out.copy(dir).multiplyScalar((a + b) / 2).add(o);
+      return true;
+    }
+    prevT = t;
+  }
+  return false;
+}
+
+function exitCommandMode() {
+  commandMode = false;
+  drawingDrop = false;
+  dropOrdered = false;
+  panning = false;
+  painting = false;
+  cmdPanX = 0;
+  cmdPanZ = 0;
+  paint.clear();
+  clearSelection();
+  dropMarker.hide();
+}
+
+// --- Curseurs personnalisés « cosy » : SVG inline (formes rondes, crème sur
+// liseré brun chaud, ombre douce), assortis au look du jeu ---
+function svgCursor(svg, x, y) {
+  const s = `<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'>${svg}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(s)}") ${x} ${y}, auto`;
+}
+// Flèche arrondie légèrement penchée
+const ARROW_PATH = 'M8 5 L8 24 L13 19.6 L16.2 26.5 L20.4 24.5 L17.2 17.8 L24 17 Z';
+const CUR_ARROW = svgCursor(
+  `<g stroke-linejoin='round' stroke-linecap='round'>` +
+  `<path d='${ARROW_PATH}' fill='rgba(60,42,28,0.3)' stroke='rgba(60,42,28,0.3)' stroke-width='2.2' transform='translate(1.6,2)'/>` +
+  `<path d='${ARROW_PATH}' fill='#fff3dd' stroke='#6b4f37' stroke-width='2.2'/></g>`,
+  8, 5
+);
+// Réticule doux de la vue aérienne : anneau + point
+const CUR_AIM = svgCursor(
+  `<circle cx='16' cy='16' r='9' fill='none' stroke='rgba(60,42,28,0.3)' stroke-width='5' transform='translate(1,1.4)'/>` +
+  `<circle cx='16' cy='16' r='9' fill='none' stroke='#6b4f37' stroke-width='4.6'/>` +
+  `<circle cx='16' cy='16' r='9' fill='none' stroke='#fff3dd' stroke-width='2'/>` +
+  `<circle cx='16' cy='16' r='2.4' fill='#fff3dd' stroke='#6b4f37' stroke-width='1.6'/>`,
+  16, 16
+);
+// Pan : petite patte (coussinet + trois doigts)
+const paw = (cx, cy, r) =>
+  `<circle cx='${cx}' cy='${cy}' r='${r}' fill='#fff3dd' stroke='#6b4f37' stroke-width='2'/>`;
+const CUR_GRAB = svgCursor(
+  `<g transform='translate(1,1.4)' opacity='0.3'>${paw(16, 18.5, 7).replace(/#fff3dd|#6b4f37/g, 'rgb(60,42,28)')}</g>` +
+  paw(10.2, 10.6, 2.7) + paw(16, 9, 2.7) + paw(21.8, 10.6, 2.7) + paw(16, 18.5, 7),
+  16, 16
+);
+
+// Curseur système géré au même endroit chaque frame : MASQUÉ pendant la visée
+// de la lance et les ordres A/E/W (le réticule en jeu suffit), patte qui
+// agrippe pendant le pan aérien, réticule en vue aérienne, flèche sinon.
+function updateCursor() {
+  let want = CUR_ARROW;
+  if (commandMode) want = panning ? CUR_GRAB : CUR_AIM;
+  else if (aiming || heldEscort() !== null) want = 'none';
+  if (canvas.style.cursor !== want) canvas.style.cursor = want;
+}
+// La flèche cosy vaut aussi hors du canvas (HUD, menus)
+document.body.style.cursor = CUR_ARROW;
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('mousedown', (e) => {
+  if (commandMode) {
+    // Annulation de l'action en cours : Ctrl+clic ou clic MOLETTE
+    // (avec Échap au clavier, ça fait les trois moyens d'annuler)
+    if ((e.ctrlKey || e.button === 1) && (drawingDrop || painting)) {
+      e.preventDefault();
+      cancelCmdAction();
+      return;
+    }
+    if (e.button === 1) { e.preventDefault(); return; } // pas d'autoscroll
+    // Clic GAUCHE maintenu : déplacer la vue
+    if (e.button === 0) {
+      panning = true;
+      panMoved = 0;
+      return;
+    }
+    if (e.button !== 2) return;
+    // Clic DROIT : action de l'outil actif
+    if (cmdTool === 1) {
+      if (!raymarchCursor(orderPt, 600)) return;
+      const hit = pickTruckAt(orderPt);
+      if (hit) {
+        if (e.shiftKey) {
+          const i = rtsSelection.indexOf(hit);
+          if (i >= 0) rtsSelection.splice(i, 1);
+          else rtsSelection.push(hit);
+        } else {
+          rtsSelection.length = 0;
+          rtsSelection.push(hit);
+        }
+      } else if (rtsSelection.length) {
+        // Ordre contextuel : sur le feu = arroser, ailleurs = y aller
+        rtsOrderSmart(orderPt);
+      }
+    } else if (cmdTool === 2) {
+      // Tracé du largage Canadair — toujours un passage DOUBLE
+      if (strikeReady() && raymarchCursor(dropA, 600)) {
+        drawingDrop = true;
+        dropWidth = 12.5;
+        dropB.copy(dropA);
+      }
+    } else if (cmdTool === 3) {
+      // Peinture de la zone hélico
+      if (heli.ready && raymarchCursor(orderPt, 600)) {
+        painting = true;
+        paint.clear();
+        paint.add(orderPt.x, orderPt.z);
+      }
+    } else if (cmdTool === 4) {
+      // Foudre : éclair + départ de feu
+      if (raymarchCursor(orderPt, 600)) {
+        lightning.strike(orderPt.x, orderPt.z);
+        fire.ignite(orderPt.x, orderPt.z);
+      }
+    }
+    return;
+  }
+  // Ordres aux renforts (A/E maintenu, ou W = toute l'unité) :
+  // clic gauche = y aller, clic droit = arroser ce point en continu
+  const sel = heldEscort();
+  if (sel !== null) {
+    const idx = escortIndices(sel);
+    if (e.button === 0 && raymarchCursor(orderPt)) {
+      idx.forEach((i, k) => {
+        // En groupe : chacun vise un point en éventail (pas d'empilement)
+        const a = (k / idx.length) * Math.PI * 2;
+        const off = idx.length > 1 ? 7 : 0;
+        rtsOrderPt.set(orderPt.x + Math.sin(a) * off, orderPt.y, orderPt.z + Math.cos(a) * off);
+        convoy.orderGoto(i, rtsOrderPt);
+      });
+      confirmAt(orderPt, '#7ec8ff');
+    }
+    if (e.button === 2 && raymarchCursor(orderPt)) {
+      for (const i of idx) convoy.orderWater(i, orderPt);
+      confirmAt(orderPt, '#ffb35c');
+      escortAim = sel; // clic droit MAINTENU : la lance suit le curseur
+    }
+    return;
+  }
+  if (e.button === 2) {
+    aiming = true;
+    idleTime = 0;
+  } else if (e.button === 0) {
+    if (aiming) firing = true;
+    else { dragging = true; idleTime = 0; }
+  }
+});
+window.addEventListener('mouseup', (e) => {
+  if (commandMode) {
+    // Fin de pan (clic gauche relâché)
+    if (e.button === 0) {
+      panning = false;
+      return;
+    }
+    if (e.button === 2) {
+      // Fin de tracé Canadair : lance le passage double si assez long
+      if (drawingDrop) {
+        drawingDrop = false;
+        const len = Math.hypot(dropB.x - dropA.x, dropB.z - dropA.z);
+        if (len >= 18 && orderStrike(dropA, dropB, true)) dropOrdered = true;
+        else dropMarker.hide(); // ligne trop courte : annulé
+      }
+      // Fin de peinture : l'hélico part arroser le tracé
+      if (painting) {
+        painting = false;
+        if (!paint.points.length || !heli.requestDrop(paint.points)) paint.clear();
+      }
+    }
+    return;
+  }
+  if (e.button === 2) { aiming = false; firing = false; escortAim = null; }
+  if (e.button === 0) { dragging = false; firing = false; panning = false; }
+});
+window.addEventListener('mousemove', (e) => {
+  mouseCX = e.clientX;
+  mouseCY = e.clientY;
+  mouseNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+  if (commandMode && drawingDrop) raymarchCursor(dropB, 600);
+  if (commandMode && painting && raymarchCursor(orderPt, 600)) paint.add(orderPt.x, orderPt.z);
+  if (panning) {
+    // « Attrape le monde » : le terrain suit le curseur, à l'échelle du zoom
+    // (écran-droite = -x monde, écran-haut = +z monde)
+    const ps = 0.32 * (cmdAlt / 215);
+    panMoved += Math.abs(e.movementX) + Math.abs(e.movementY);
+    cmdPanX += e.movementX * ps;
+    cmdPanZ += e.movementY * ps;
+    return;
+  }
+  if (!dragging) return;
+  idleTime = 0;
+  camYaw -= e.movementX * 0.006;
+  // Pitch autorisé SOUS l'horizon : la caméra vient alors buter au sol et la
+  // visée se lève vers le ciel (contre-plongée) — voir updateCamera
+  camPitch = Math.min(1.25, Math.max(-0.55, camPitch + e.movementY * 0.005)); // Y inversé
+});
+
+// Fait vivre le mode commandement : outils, marqueurs, focus caméra, HUD
+function updateCommand(dt) {
+  canadair.update(dt, water);
+  canadair2.update(dt, water);
+  heli.update(dt, water);
+  lightning.update(dt);
+
+  // La zone peinte s'efface quand l'hélico a fini son passage
+  if (heli.state === 'outbound' && !painting && paint.points.length) paint.clear();
+
+  // HUD : compte à rebours avant impact / rechargement
+  if (canadair.state === 'inbound' || canadair.state === 'dropping') {
+    elCanadair.textContent = canadair.strikeEta > 0.4
+      ? `Canadair : impact dans ${Math.ceil(canadair.strikeEta)} s`
+      : 'Canadair : largage !';
+  } else if (canadair.busy || canadair2.busy) {
+    elCanadair.textContent = 'Canadair : dégagement';
+  } else {
+    const cd = Math.max(canadair.cooldown, canadair2.cooldown);
+    elCanadair.textContent = cd > 0 ? `Canadair : prêt dans ${Math.ceil(cd)} s` : '';
+  }
+
+  // Badge collé au curseur : état de l'OUTIL actif
+  if (commandMode) {
+    dropBadge.style.display = 'block';
+    dropBadge.style.left = `${mouseCX + 18}px`;
+    dropBadge.style.top = `${mouseCY + 18}px`;
+    // Tons encre sur papier crème (cohérents avec la palette du HUD)
+    if (cmdTool === 1) {
+      dropBadge.textContent = rtsSelection.length
+        ? `${rtsSelection.length} sélectionné(s) — clic D : aller / arroser (sur le feu)`
+        : 'Clic D : sélectionner (Maj : plusieurs)';
+      dropBadge.style.color = '#4a3524';
+    } else if (cmdTool === 2) {
+      if (canadair.busy || canadair2.busy) {
+        dropBadge.textContent = 'Canadairs en mission';
+        dropBadge.style.color = '#5a6d8a';
+      } else {
+        const cd = Math.max(canadair.cooldown, canadair2.cooldown);
+        dropBadge.textContent = cd > 0 ? `Rechargement ${Math.ceil(cd)} s` : 'Prêts · clic D : tracer le largage';
+        dropBadge.style.color = cd > 0 ? '#a8690f' : '#3f7d4a';
+      }
+    } else if (cmdTool === 3) {
+      if (heli.busy) {
+        dropBadge.textContent = 'Hélico en mission';
+        dropBadge.style.color = '#5a6d8a';
+      } else {
+        dropBadge.textContent = heli.cooldown > 0
+          ? `Rechargement ${Math.ceil(heli.cooldown)} s`
+          : 'Prêt · clic D : peindre la zone';
+        dropBadge.style.color = heli.cooldown > 0 ? '#a8690f' : '#3f7d4a';
+      }
+    } else {
+      dropBadge.textContent = 'Clic D : foudre';
+      dropBadge.style.color = '#a8690f';
+    }
+  } else {
+    dropBadge.style.display = 'none';
+  }
+
+  // Anneaux sous les camions sélectionnés (retirés s'ils ont été renvoyés)
+  if (commandMode) {
+    for (let i = rtsSelection.length - 1; i >= 0; i--) {
+      if (!rtsSelection[i].mesh.visible) rtsSelection.splice(i, 1);
+    }
+    hideRtsRings();
+    rtsSelection.forEach((t, i) => {
+      const ring = rtsRing(i);
+      ring.visible = true;
+      ring.position.set(t.pos.x, t.pos.y + 0.3, t.pos.z);
+      ring.scale.setScalar(1 + Math.sin(worldTime * 6 + i) * 0.06);
+    });
+  }
+
+  if (!commandMode) return;
+  // La caméra suit UNIQUEMENT le pan libre (clic droit) : tracer la ligne de
+  // largage ou lancer une frappe ne la déplace jamais. On garde juste le
+  // marqueur affiché pendant le tracé et le vol.
+  if (drawingDrop || dropOrdered) {
+    dropMarker.show(dropA, dropB, worldTime, dropWidth);
+  }
+  commandFocus.set(car.pos.x + cmdPanX, car.pos.y, car.pos.z + cmdPanZ);
+  // Largage terminé (les deux appareils) : on efface le marqueur et on rend la
+  // main, en RESTANT en vue aérienne — seul V quitte le mode.
+  const doneA = !canadair.busy || (canadair.state === 'outbound' && canadair.stateTime > 2);
+  const doneB = !canadair2.busy || (canadair2.state === 'outbound' && canadair2.stateTime > 1);
+  if (dropOrdered && doneA && doneB) {
+    dropOrdered = false;
+    dropMarker.hide();
+  }
+}
+
+function updateAim(dt) {
+  aimValid = false;
+  if (aiming && !commandMode && raymarchCursor(aimPoint)) aimValid = true;
+  aimRing.visible = aimValid;
+  // Chaque lance vise avec sa propre élévation balistique. Un renfort avec un
+  // ordre d'arrosage individuel gère sa cible ; sinon il copie le joueur.
+  const aimTruck = (t, target) => {
+    t.cannon.base.getWorldPosition(basePos);
+    const R = Math.hypot(target.x - basePos.x, target.z - basePos.z);
+    t.updateCannon(dt, target, jetElevation(R, target.y - basePos.y));
+  };
+  const fireTruck = (t) => {
+    t.cannon.tip.getWorldPosition(tipPos);
+    t.cannon.tip.getWorldDirection(tipDir);
+    water.emit(tipPos, tipDir, dt);
+  };
+  if (aimValid) {
+    aimRing.position.set(aimPoint.x, heightAt(aimPoint.x, aimPoint.z) + 0.12, aimPoint.z);
+    aimRing.scale.setScalar(1 + Math.sin(worldTime * 6) * 0.07);
+    aimTruck(car, aimPoint);
+    if (firing) fireTruck(car);
+  } else {
+    car.updateCannon(dt, null); // retour au repos, buse vers l'avant
+  }
+  convoy.forEach((t) => {
+    // L'alignement n'est exigé que pour OUVRIR le feu (acquisition) ; ensuite
+    // le jet reste continu pendant les balayages et les cahots (_fireLatch),
+    // jusqu'à ce que le tir s'arrête.
+    if (t.aiHasWater && t.aiLance) {
+      aimTruck(t, t.aiWater); // ordre individuel : arrose sa cible en continu
+      const manual = escortAim !== null
+        && (escortAim === 'all' || convoy.trucks[escortAim] === t);
+      if (manual || t.cannonAligned || t._fireLatch) {
+        fireTruck(t);
+        t._fireLatch = true;
+      }
+    } else if (aimValid) {
+      aimTruck(t, aimPoint); // sinon : miroir du joueur
+      if (firing && (t.cannonAligned || t._fireLatch)) {
+        fireTruck(t);
+        t._fireLatch = true;
+      } else if (!firing) {
+        t._fireLatch = false;
+      }
+    } else {
+      t.updateCannon(dt, null);
+      t._fireLatch = false;
+    }
+  });
+  updateOrderMarkers(dt);
+  water.update(dt);
+}
+
+// Marqueurs au sol : anneau blanc sous le renfort sélectionné, bleu sur sa
+// destination, orange sur sa cible d'arrosage, petit cercle sous le curseur
+// pendant la sélection, et pulse de confirmation à chaque ordre
+function updateOrderMarkers(dt) {
+  const sel = heldEscort();
+  selRing.visible = false;
+  // Lance pilotée en continu : la cible suit le curseur tant que le clic
+  // droit est maintenu
+  if (escortAim !== null && raymarchCursor(orderPt)) {
+    for (const i of escortIndices(escortAim)) convoy.orderWater(i, orderPt);
+  }
+  // Petit cercle sous le curseur pendant qu'on tient A/E
+  cursorRing.visible = sel !== null && raymarchCursor(cursorPt);
+  if (cursorRing.visible) {
+    cursorRing.position.set(cursorPt.x, heightAt(cursorPt.x, cursorPt.z) + 0.15, cursorPt.z);
+    cursorRing.scale.setScalar(1 + Math.sin(worldTime * 8) * 0.1);
+  }
+  // Confirmation : anneau qui s'étend et s'efface au point cliqué
+  confirmT += dt;
+  confirmRing.visible = confirmT < 0.45;
+  if (confirmRing.visible) {
+    confirmRing.scale.setScalar(1 + confirmT * 5);
+    confirmRing.material.opacity = 0.9 * (1 - confirmT / 0.45);
+  }
+  for (let i = 0; i < 2; i++) {
+    const t = convoy.active ? convoy.trucks[i] : null;
+    gotoRings[i].visible = !!(t && t.aiMode === 'goto' && !t.aiArrived);
+    waterRings[i].visible = !!(t && t.aiHasWater && t.aiLance);
+    if (!t) continue;
+    if (gotoRings[i].visible) {
+      gotoRings[i].position.set(t.aiGoto.x, heightAt(t.aiGoto.x, t.aiGoto.z) + 0.15, t.aiGoto.z);
+      gotoRings[i].scale.setScalar(1 + Math.sin(worldTime * 5) * 0.08);
+    }
+    if (waterRings[i].visible) {
+      waterRings[i].position.set(t.aiWater.x, heightAt(t.aiWater.x, t.aiWater.z) + 0.15, t.aiWater.z);
+    }
+    if (sel === i) {
+      selRing.visible = true;
+      selRing.position.set(t.pos.x, t.pos.y + 0.25, t.pos.z);
+      selRing.scale.setScalar(1 + Math.sin(worldTime * 7) * 0.05);
+    }
+  }
+  // W maintenu : anneau blanc sous TOUTE l'unité (pool d'anneaux RTS réutilisé)
+  if (!commandMode) {
+    if (sel === 'all') {
+      convoy.trucks.forEach((t, i) => {
+        const r = rtsRing(i);
+        r.visible = true;
+        r.position.set(t.pos.x, t.pos.y + 0.25, t.pos.z);
+        r.scale.setScalar(1 + Math.sin(worldTime * 7) * 0.05);
+      });
+    } else {
+      hideRtsRings();
+    }
+  }
+}
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (commandMode) {
+    // Zoom de la vue aérienne : monte/descend l'altitude, entre deux bornes
+    cmdAlt = Math.min(CMD_ALT_MAX, Math.max(CMD_ALT_MIN, cmdAlt + e.deltaY * 0.14));
+  } else {
+    camDist = Math.min(CAM_MAX_DIST, Math.max(CAM_MIN_DIST, camDist + e.deltaY * 0.013));
+  }
+}, { passive: false });
+
+function lerpAngle(a, b, t) {
+  let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+function desiredCamPos(target) {
+  const hd = camDist * Math.cos(camPitch);
+  const h = camDist * Math.sin(camPitch);
+  return target.set(
+    car.pos.x - Math.sin(camYaw) * hd,
+    car.pos.y + h + 1.0,
+    car.pos.z - Math.cos(camYaw) * hd
+  );
+}
+
+camPos.copy(desiredCamPos(tmp));
+camLook.set(car.pos.x, car.pos.y + 1.4, car.pos.z);
+
+function updateCamera(dt) {
+  idleTime += dt;
+  // Vue de commandement : montée rapide à la verticale du point d'intérêt
+  // (camion, puis ligne de largage), légèrement inclinée pour garder du relief
+  if (commandMode) {
+    const gy = heightAt(commandFocus.x, commandFocus.z);
+    // L'altitude suit le zoom molette ; le recul est proportionnel pour
+    // garder le même angle de plongée à tous les niveaux de zoom
+    const zk = cmdAlt / 215;
+    tmp.set(commandFocus.x, Math.max(gy, commandFocus.y) + cmdAlt, commandFocus.z - 60 * zk);
+    const k = 1 - Math.exp(-3.4 * dt);
+    camPos.lerp(tmp, k);
+    camera.position.copy(camPos);
+    camLook.lerp(tmp.set(commandFocus.x, gy, commandFocus.z + 8), k);
+    camera.lookAt(camLook);
+    return;
+  }
+  // Recentrage doux derrière le camion quand on roule sans tenir le clic
+  // (désactivé pendant la visée : la caméra ne bouge pas sous le curseur)
+  if (!dragging && !aiming && idleTime > 0.7 && car.speed > 3) {
+    camYaw = lerpAngle(camYaw, car.heading, 1 - Math.exp(-1.6 * dt));
+  }
+  desiredCamPos(tmp);
+  // Contre-plongée : quand la position voulue passe sous le relief, la caméra
+  // reste posée au sol et l'excédent bascule la visée vers le CIEL — plus on
+  // « descend », plus on regarde haut, au lieu de rester bloqué
+  const wantFloor = heightAt(tmp.x, tmp.z) + 1.2;
+  const skyTilt = Math.max(0, wantFloor - tmp.y);
+  if (skyTilt > 0) tmp.y = wantFloor;
+  const k = 1 - Math.exp(-10 * dt);
+  camPos.lerp(tmp, k);
+  // Ne jamais passer sous le relief (sécurité pendant les transitions)
+  const floor = heightAt(camPos.x, camPos.z) + 1.2;
+  if (camPos.y < floor) camPos.y = floor;
+  camera.position.copy(camPos);
+  camLook.lerp(tmp.set(car.pos.x, car.pos.y + 1.4 + skyTilt * 1.6, car.pos.z), k);
+  camera.lookAt(camLook);
+}
+
+// --- HUD ---
+const elCanadair = document.getElementById('canadair');
+const elFire = document.getElementById('fire');
+const dropBadge = document.getElementById('dropBadge');
+const hud = new Hud();
+let distance = 0;
+const hudState = {}; // réutilisé chaque frame (zéro alloc)
+
+function updateHUD(dt) {
+  distance += car.speed * dt;
+  // Bandeau haut : statut des renforts (direction/distance passent au compas)
+  let txt = '';
+  if (brigade.active) txt += 'Renforts sur zone';
+  if (canadairAI.busy) txt += (txt ? ' · ' : '') + 'Sécurité civile en approche';
+  elFire.textContent = txt;
+
+  // Combiné de bord + compas + commandes contextuelles
+  hudState.kmh = car.speed * 3.6;
+  hudState.km = distance / 1000;
+  hudState.beacons = car.beaconsOn;
+  hudState.fire = fire.info.burning > 0;
+  hudState.commandMode = commandMode;
+  hudState.tool = cmdTool;
+  hudState.aiming = aiming;
+  hudState.convoyActive = convoy.active;
+  hudState.escortHeld = heldEscort() !== null;
+  hudState.camYaw = camYaw;
+  hudState.windX = fire.windX;
+  hudState.windZ = fire.windZ;
+  hudState.windSpeed = fire.windSpeed;
+  hudState.fireBurning = fire.info.burning;
+  hudState.fireDist = fire.info.dist;
+  hudState.fireDx = fire.info.dx;
+  hudState.fireDz = fire.info.dz;
+  hud.update(dt, hudState);
+}
+
+// --- Ambiances « Firewatch » : tout le rendu bascule d'un coup — ciel, brume
+// (accordée à l'horizon pour l'effet « couches de sérigraphie »), soleil,
+// rebond d'ambiance, étalonnage (saturation + split-tone) et bloom. Le look
+// vient de la direction artistique, pas du GPU : ce sont juste des couleurs. ---
+const AMBIANCES = {
+  jour: { // journée Firewatch : ciel pâle lavé de chaud, brume crème
+    skyTop: '#9fbcd0', skyBottom: '#eee8d2', fog: '#e9e2ca',
+    sun: '#ffe3ae', sunI: 2.0, hemiSky: '#e6ead6', hemiGround: '#98a55e', hemiI: 1.6,
+    warm: '#fff0d8', cool: '#e6ebdf', sat: 1.15, bloom: 0.4,
+  },
+  doree: { // fin d'après-midi : lumière rasante ambrée, brume dorée
+    skyTop: '#7ea6c9', skyBottom: '#ffd9a0', fog: '#f2c88f',
+    sun: '#ffc26b', sunI: 2.3, hemiSky: '#ffd9b0', hemiGround: '#8f7a4a', hemiI: 1.5,
+    warm: '#ffe3c0', cool: '#d8e0f0', sat: 1.25, bloom: 0.5,
+  },
+  crepuscule: { // soleil couchant : ciel orange-rouge, silhouettes sombres
+    skyTop: '#8a4a5e', skyBottom: '#ff8a4a', fog: '#e5734d',
+    sun: '#ff7a3a', sunI: 1.8, hemiSky: '#ff9a6a', hemiGround: '#5a3a3a', hemiI: 1.2,
+    warm: '#ffd0a0', cool: '#b08ab0', sat: 1.35, bloom: 0.6,
+  },
+};
+
+function applyAmbiance(name) {
+  const a = AMBIANCES[name] || AMBIANCES.jour;
+  sky.material.uniforms.top.value.set(a.skyTop);
+  sky.material.uniforms.bottom.value.set(a.skyBottom);
+  horizonColor.set(a.skyBottom);
+  scene.fog.color.set(a.fog);
+  sun.color.set(a.sun);
+  sun.intensity = a.sunI;
+  hemi.color.set(a.hemiSky);
+  hemi.groundColor.set(a.hemiGround);
+  hemi.intensity = a.hemiI;
+  gradePass.uniforms.warm.value.set(a.warm);
+  gradePass.uniforms.cool.value.set(a.cool);
+  gradePass.uniforms.saturation.value = a.sat;
+  bloom.strength = a.bloom;
+}
+
+// --- Paramètres (menu ⚙) : appliqués à chaud, pause quand le menu est ouvert ---
+let paused = false;
+let aiCanadairEnabled = true;
+
+function applySetting(key) {
+  switch (key) {
+    case 'ambiance': applyAmbiance(settings.ambiance); break;
+    case 'wind': fire.windMode = settings.wind; break;
+    case 'autoFire': fire.autoSpawn = settings.autoFire; break;
+    case 'fireDist': fire.minTravel = settings.fireDist; break;
+    case 'autoCanadair': aiCanadairEnabled = settings.autoCanadair; break;
+    case 'canadairCd':
+      canadair.cooldownTime = settings.canadairCd;
+      canadair2.cooldownTime = settings.canadairCd;
+      canadairAI.cooldownTime = settings.canadairCd;
+      break;
+    case 'heliCd': heli.cooldownTime = settings.heliCd; break;
+    case 'brigadeCount': brigade.desiredCount = settings.brigadeCount; break;
+    case 'grass':
+    case 'wheat':
+      setVegVisible(settings.grass, settings.wheat);
+      terrain.refresh();
+      terrain.update(car.pos.x, car.pos.z, 100);
+      break;
+    case 'spawnBiome': respawnBiome(settings.spawnBiome); break;
+  }
+}
+
+// Replace le camion au premier point du biome choisi le long de la route
+function respawnBiome(b) {
+  if (b === 'auto') return;
+  let found = car.pos.z;
+  for (let z = 0; z < 6000; z += 25) {
+    if (biomeAt(roadCenterX(z), z) === b) { found = z; break; }
+  }
+  car.pos.z = found;
+  car.reset();
+  if (convoy.active) convoy.reform(car);
+  terrain.refresh();
+  terrain.update(car.pos.x, car.pos.z, 100);
+  distance = 0;
+  fire.travel = 0;
+}
+
+const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; });
+for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeCount']) applySetting(k);
+
+// --- Boucle principale ---
+const clock = new THREE.Clock();
+
+let worldTime = 0;
+
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 1 / 30);
+
+  // Menu Paramètres ouvert : on fige la simulation mais on continue de rendre
+  if (!paused) {
+    worldTime += dt;
+    car.update(dt, readInput(), terrain);
+    convoy.update(dt, car, terrain);
+    brigade.update(dt, fire, water, terrain, car);
+    tracks.emitVehicle(car);
+    dust.emit(car, dt);
+    convoy.forEach((t) => { tracks.emitVehicle(t); dust.emit(t, dt); });
+    brigade.forEach((t) => { tracks.emitVehicle(t); dust.emit(t, dt); });
+    tracks.update(dt);
+    dust.update(dt);
+    terrain.update(car.pos.x, car.pos.z);
+    updateCommand(dt);
+    updateAICanadair(dt);
+    updateAim(dt);
+    fire.travel = distance;
+    fire.update(dt, worldTime, car.pos);
+    paint.update(worldTime);
+    // Vue aérienne : herbe masquée — les brins subpixels scintillaient
+    // (flashs au sol) une fois passés dans le sharpen et le bloom
+    terrain.setGrassShown(!commandMode);
+    updateGrass(worldTime);
+    updateCamera(dt);
+    updateCursor();
+    updateHUD(dt);
+
+    // Le soleil et le ciel suivent la voiture pour des ombres toujours nettes
+    sun.position.set(car.pos.x + 70, car.pos.y + 120, car.pos.z + 45);
+    sun.target.position.copy(car.pos);
+    sky.position.copy(camera.position);
+    updateClouds(car.pos.x, car.pos.z);
+  }
+
+  composer.render();
+}
+
+loop();
