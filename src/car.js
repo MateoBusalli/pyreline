@@ -830,23 +830,28 @@ export class Car {
       this.beacons.barLensA.emissiveIntensity = 0.06 + (dbl(phase) ? 4.5 : 0);
       this.beacons.barLensB.emissiveIntensity = 0.06 + (dbl((phase + 0.5) % 1) ? 4.5 : 0);
       // La brigade IA roule sans PointLights (perf) : le tableau peut être vide.
-      // Reflets au sol cales sur les vrais gyros : flash lateral gauche avec
-      // la demi-lightbar gauche, droit avec la droite ; la lumiere orbitale
-      // suit le rotor (elle en est l'enfant) et balaie le sol en continu.
+      // TOUS les reflets au sol (flashs lateraux de la lightbar/LED + cones
+      // des gyros rotatifs) ne vivent que de nuit/crepuscule : de jour le
+      // soleil les noie mais ils couteraient quand meme leur part de shading.
+      // visible=false les retire completement du rendu ; les optiques
+      // emissives, elles, flashent toujours sur le camion.
       if (this.beacons.lights.length) {
-        const boost = NIGHT ? 10 : 3.5;
-        this.beacons.lights[0].intensity = boost * (dbl(phase) ? 1.2 : 0.06);
-        this.beacons.lights[1].intensity = boost * (dbl((phase + 0.5) % 1) ? 1.2 : 0.06);
+        this.beacons.lights[0].visible = NIGHT;
+        this.beacons.lights[1].visible = NIGHT;
+        if (NIGHT) {
+          this.beacons.lights[0].intensity = 10 * (dbl(phase) ? 1.2 : 0.06);
+          this.beacons.lights[1].intensity = 10 * (dbl((phase + 0.5) % 1) ? 1.2 : 0.06);
+        }
       }
-      // Cones balayants seulement de nuit/crepuscule : de jour ils sont noyes
-      // par le soleil mais couteraient quand meme leur part de shading -
-      // visible=false les retire completement du rendu
       for (const s of this.beacons.sweeps) {
         s.visible = NIGHT;
         s.intensity = NIGHT ? 30 : 0;
       }
     } else {
-      for (const L of this.beacons.lights) L.intensity = 0;
+      for (const L of this.beacons.lights) {
+        L.visible = false;
+        L.intensity = 0;
+      }
       for (const s of this.beacons.sweeps) {
         s.visible = false;
         s.intensity = 0;
