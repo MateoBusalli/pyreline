@@ -1,0 +1,10 @@
+// Config de deploiement Cloudflare (Workers + assets statiques) : nommer
+// explicitement le Worker permet au build connecte de METTRE A JOUR le
+// Worker "pyreline" existant au lieu de refuser par prudence.
+{
+  "name": "pyreline",
+  "compatibility_date": "2026-07-08",
+  "assets": {
+    "directory": "./dist"
+  }
+}
