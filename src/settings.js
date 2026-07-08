@@ -16,13 +16,34 @@ export const settings = {
   wheat: true,          // afficher les épis de blé
 };
 
+// Réglages persistés en cache navigateur : rechargés au boot, écrits à chaque
+// changement. Seules les clés connues sont reprises (un vieux cache n'injecte
+// jamais de clé morte).
+const STORE_KEY = 'pyreline-settings';
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+  for (const k in saved) {
+    if (k in settings) settings[k] = saved[k];
+  }
+} catch { /* cache illisible : on repart des défauts */ }
+
+function persist() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(settings));
+  } catch { /* stockage indisponible (navigation privée…) : tant pis */ }
+}
+
 const BIOMES = [['auto', 'Aléatoire'], ['plaine', 'Plaine'], ['foret', 'Forêt'], ['montagne', 'Montagne']];
 const WINDS = [['auto', 'Auto'], ['faible', 'Faible'], ['moyen', 'Moyen'], ['fort', 'Fort']];
 const AMBIANCES = [['jour', 'Journée'], ['doree', 'Heure dorée'], ['crepuscule', 'Crépuscule'], ['nuit', 'Nuit']];
 
 export class SettingsUI {
   constructor(onChange, onPause) {
-    this.onChange = onChange;
+    // Chaque changement est persisté en cache avant d'être appliqué
+    this.onChange = (key) => {
+      persist();
+      onChange(key);
+    };
     this.onPause = onPause;
 
     // Bouton engrenage (coin haut-droit)
@@ -74,6 +95,12 @@ export class SettingsUI {
   close() {
     this.overlay.classList.remove('show');
     this.onPause(false);
+  }
+
+  // Échap : ouvre/ferme le menu pause
+  toggle() {
+    if (this.overlay.classList.contains('show')) this.close();
+    else this.open();
   }
 
   _title(text) {

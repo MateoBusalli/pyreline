@@ -229,6 +229,7 @@ composer.addPass(new OutputPass());
 const terrain = new ChunkManager(scene);
 const car = new Car(scene);
 car.spotEnabled = true; // le camion du joueur a de vrais phares la nuit
+setVegVisible(settings.grass, settings.wheat); // réglages restaurés du cache
 terrain.update(car.pos.x, car.pos.z, 100); // pré-génère tout autour du spawn
 const water = new WaterSystem(scene);
 const fire = new FireSystem(scene, terrain);
@@ -267,17 +268,17 @@ function escortIndices(sel) {
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   const sel = heldEscort();
+  // Échap : menu pause (partout)
+  if (e.code === 'Escape' && !e.repeat) {
+    settingsUI.toggle();
+    return;
+  }
   // Vue aérienne : choix d'outil (1-4), désélection, ordres sur la sélection
   if (commandMode) {
     if (e.code === 'Digit1') cmdTool = 1;
     if (e.code === 'Digit2') cmdTool = 2;
     if (e.code === 'Digit3') cmdTool = 3;
     if (e.code === 'Digit4') cmdTool = 4;
-    if (e.code === 'Escape') {
-      // Échap : annule d'abord l'action en cours, sinon désélectionne
-      if (drawingDrop || painting) cancelCmdAction();
-      else clearSelection();
-    }
     if (!e.repeat && rtsSelection.length
         && (e.code === 'KeyT' || e.code === 'KeyX' || e.code === 'KeyR')) {
       rtsCommand(e.code);
@@ -629,14 +630,14 @@ document.body.style.cursor = CUR_ARROW;
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('mousedown', (e) => {
   if (commandMode) {
-    // Annulation de l'action en cours : Ctrl+clic ou clic MOLETTE
-    // (avec Échap au clavier, ça fait les trois moyens d'annuler)
-    if ((e.ctrlKey || e.button === 1) && (drawingDrop || painting)) {
+    // Ctrl+clic ou clic MOLETTE : annule l'action en cours, sinon désélectionne
+    // (Échap ouvre désormais le menu pause, il ne sert plus à annuler)
+    if (e.ctrlKey || e.button === 1) {
       e.preventDefault();
-      cancelCmdAction();
+      if (drawingDrop || painting) cancelCmdAction();
+      else clearSelection();
       return;
     }
-    if (e.button === 1) { e.preventDefault(); return; } // pas d'autoscroll
     // Clic GAUCHE maintenu : déplacer la vue
     if (e.button === 0) {
       panning = true;

@@ -7,43 +7,6 @@ import { heightAt, slopeAt, roadDist, roadCenterX, TRAIL_HALF } from './terrain.
 let NIGHT = false;
 export function setNightLights(v) { NIGHT = v; }
 
-// Halo de gyrophare projete au sol : disque en degrade radial, partage
-const haloTex = (() => {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
-  const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-  g.addColorStop(0, 'rgba(255,255,255,0.9)');
-  g.addColorStop(0.45, 'rgba(255,255,255,0.35)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 128, 128);
-  const tex = new THREE.CanvasTexture(c);
-  return tex;
-})();
-// Grille 3x3 par camion, plaquee sur le relief a chaque frame : un quad plat
-// coupait dans les bosses du terrain (halo en morceaux)
-function makeHaloGeo() {
-  const g = new THREE.BufferGeometry();
-  const pos = new Float32Array(9 * 3);
-  const uv = new Float32Array(9 * 2);
-  const nor = new Float32Array(9 * 3);
-  let k = 0;
-  for (let b = 0; b < 3; b++) {
-    for (let a = 0; a < 3; a++) {
-      uv[k * 2] = a / 2;
-      uv[k * 2 + 1] = b / 2;
-      nor[k * 3 + 1] = 1;
-      k++;
-    }
-  }
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
-  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  g.setIndex([0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8]);
-  return g;
-}
 
 // Physique arcade : vitesse 2D avant/latéral, braquage modèle bicyclette.
 const ACCEL = 22;
@@ -508,13 +471,24 @@ function buildTruckMesh() {
     add(box(0.2, 0.06, 0.05), mat, sx * 1.02, 1.92, -3.26, null, false);
   }
 
-  // Lumières bleues d'ambiance : placées haut au-dessus du camion pour teinter
-  // le sol et les arbres alentour, sans créer de points chauds sur le toit.
+  // Reflets au sol des gyros, cales sur les VRAIS elements lumineux :
+  // - deux flashs lateraux bas (gauche/droite), synchronises sur le
+  //   double-flash de la lightbar (2 taps a gauche, 2 taps a droite)
   for (const sx of [-1, 1]) {
-    const L = new THREE.PointLight('#3f7fff', 0, 22, 1.6);
-    L.position.set(sx * 1.6, 5.2, 2.2);
+    const L = new THREE.PointLight('#3f7fff', 0, 18, 1.6);
+    L.position.set(sx * 3.0, 1.2, 2.3);
     bodyG.add(L);
     beacons.lights.push(L);
+  }
+  // - un CONE balayant, enfant du rotor arriere : il tourne avec le miroir et
+  //   peint au sol un faisceau qui PART du camion et s'etire vers l'exterieur,
+  //   comme la nappe d'un vrai gyrophare rotatif (pas une tache detachee)
+  {
+    const sweep = new THREE.SpotLight('#4d8dff', 0, 22, 0.5, 0.85, 1.2);
+    sweep.position.set(0, 0.1, 0.2);          // depart : la lentille du gyro
+    sweep.target.position.set(0, -3.2, 9);    // vise le sol en oblique
+    beacons.rotors[0].add(sweep, sweep.target);
+    beacons.sweep = sweep;
   }
 
   // ===== GARDE-BOUE : arc lisse noir, voûte jointive avec les parois du puits =====
@@ -600,22 +574,14 @@ export class Car {
 
     // Phares avant : projecteur reel (active la nuit, sur l'unite du joueur
     // seulement - spotEnabled - pour garder le budget lumieres raisonnable)
+    // Portee courte et faisceau rabattu vers le sol : la flaque de lumiere
+    // demarre au pare-chocs au lieu d'atterrir 15 m devant
     this.spotEnabled = false;
-    this._spot = new THREE.SpotLight('#ffedc0', 0, 60, 0.55, 0.7, 1.0);
+    this._spot = new THREE.SpotLight('#ffedc0', 0, 34, 0.62, 0.65, 1.1);
     this._spot.position.set(0, 1.45, 3.4);
-    this._spot.target.position.set(0, 0, 30);
+    this._spot.target.position.set(0, -2.2, 14);
     this._spot.visible = false;
     car.add(this._spot, this._spot.target);
-
-    // Halo bleu des gyros au sol (grille plaquee sur le terrain, additif)
-    this.halo = new THREE.Mesh(makeHaloGeo(), new THREE.MeshBasicMaterial({
-      map: haloTex, color: '#4d8dff', transparent: true, opacity: 0,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    }));
-    this.halo.renderOrder = 1;
-    this.halo.frustumCulled = false;
-    this.halo.visible = false;
-    scene.add(this.halo);
 
     // Phares (touche L pour le joueur ; forces la nuit)
     this.lightsOn = false;
@@ -861,13 +827,21 @@ export class Car {
       // Les demi-capots givrés flashent en alterné (LEDs invisibles dedans)
       this.beacons.barLensA.emissiveIntensity = 0.06 + (dbl(phase) ? 4.5 : 0);
       this.beacons.barLensB.emissiveIntensity = 0.06 + (dbl((phase + 0.5) % 1) ? 4.5 : 0);
-      // La brigade IA roule sans PointLights (perf) : le tableau peut être vide
+      // La brigade IA roule sans PointLights (perf) : le tableau peut être vide.
+      // Reflets au sol cales sur les vrais gyros : flash lateral gauche avec
+      // la demi-lightbar gauche, droit avec la droite ; la lumiere orbitale
+      // suit le rotor (elle en est l'enfant) et balaie le sol en continu.
       if (this.beacons.lights.length) {
-        this.beacons.lights[0].intensity = 3.5 + Math.sin(t * 13) * 2.5;
-        this.beacons.lights[1].intensity = 3.5 + Math.sin(t * 13 + Math.PI) * 2.5;
+        const boost = NIGHT ? 10 : 3.5;
+        this.beacons.lights[0].intensity = boost * (dbl(phase) ? 1.2 : 0.06);
+        this.beacons.lights[1].intensity = boost * (dbl((phase + 0.5) % 1) ? 1.2 : 0.06);
+      }
+      if (this.beacons.sweep) {
+        this.beacons.sweep.intensity = NIGHT ? 30 : 10;
       }
     } else {
       for (const L of this.beacons.lights) L.intensity = 0;
+      if (this.beacons.sweep) this.beacons.sweep.intensity = 0;
     }
 
     // --- Feux fonctionnels ---
@@ -876,32 +850,13 @@ export class Car {
     // Recul : marche arriere.
     const lightsOn = this.lightsOn || NIGHT;
     const braking = (input.throttle < 0 && vF > 0.5) || (input.handbrake && Math.abs(vF) > 1);
-    this.lamps.redLens.emissiveIntensity = braking ? 5.0 : (lightsOn ? 1.7 : 0.35);
+    // Position discrete (1.1) pour que le STOP (8.0) claque meme phares allumes
+    this.lamps.redLens.emissiveIntensity = braking ? 8.0 : (lightsOn ? 1.1 : 0.35);
     this.lamps.revLens.emissiveIntensity = vF < -0.3 ? 3.0 : 0.35;
     this.lamps.lens.emissiveIntensity = lightsOn ? 3.4 : 0.55;
     // Projecteur avant : fondu doux a l'allumage, unite du joueur seulement
     const wantSpot = lightsOn && this.spotEnabled ? 65 : 0;
     this._spot.intensity += (wantSpot - this._spot.intensity) * Math.min(1, dt * 5);
     this._spot.visible = this._spot.intensity > 0.5;
-    // Halo bleu des gyros, plaque sur le relief, pulse au rythme du double-flash
-    if (this.beaconsOn) {
-      const p = (this._time * 2.1) % 1;
-      const dbl = (q) => (q < 0.21 || (q >= 0.27 && q < 0.5)) ? 1 : 0;
-      const f = Math.max(dbl(p), dbl((p + 0.5) % 1));
-      this.halo.visible = true;
-      const hp = this.halo.geometry.attributes.position;
-      let k = 0;
-      for (let b = -1; b <= 1; b++) {
-        for (let a = -1; a <= 1; a++) {
-          const hx = this.pos.x + a * 7.5;
-          const hz = this.pos.z + b * 7.5;
-          hp.setXYZ(k++, hx, heightAt(hx, hz) + 0.25, hz);
-        }
-      }
-      hp.needsUpdate = true;
-      this.halo.material.opacity = (0.04 + f * 0.14) * (NIGHT ? 2.4 : 1);
-    } else if (this.halo.visible) {
-      this.halo.visible = false;
-    }
   }
 }

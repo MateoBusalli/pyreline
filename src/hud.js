@@ -350,7 +350,7 @@ export class Hud {
           ['T', 'lance on/off'],
           ['X', 'reprise autonome'],
           ['R', 'rappel'],
-          ['Échap', 'désélectionner'],
+          ['Ctrl+clic', 'désélectionner'],
         );
       } else if (s.tool === 2) {
         r.push(['Clic D glissé', 'tracer le largage (2 Canadairs)']);
@@ -362,7 +362,8 @@ export class Hud {
       r.push(
         ['Clic G glissé', 'déplacer la vue'],
         ['Molette', 'zoom'],
-        ['Molette clic / Échap / Ctrl+clic', 'annuler'],
+        ['Molette clic / Ctrl+clic', 'annuler'],
+        ['Échap', 'menu pause'],
         ['V', 'quitter la vue aérienne'],
       );
       return r;
@@ -394,7 +395,7 @@ export class Hud {
     // R fait « rappel » quand on tient A/E : « retour au chemin » ne s'affiche
     // que hors de ce contexte, sinon le même raccourci apparaîtrait deux fois
     if (!(s.convoyActive && s.escortHeld)) r.push(['R', 'retour au chemin']);
-    r.push(['F', 'départ de feu (test)'], ['H', 'masquer les commandes']);
+    r.push(['F', 'départ de feu (test)'], ['Échap', 'menu pause'], ['H', 'masquer les commandes']);
     return r;
   }
 
