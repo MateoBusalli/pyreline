@@ -9,7 +9,7 @@ const G = 16;                 // même gravité que la physique du camion
 export const JET_SPEED = 27;  // vitesse de sortie de buse (portée max ≈ 45 m)
 
 // Élévation balistique (tir tendu) pour atteindre un point à distance
-// horizontale R et hauteur relative dy — 45° quand la cible est hors de portée
+// horizontale R et hauteur relative dy - 45° quand la cible est hors de portée
 export function jetElevation(R, dy) {
   const v2 = JET_SPEED * JET_SPEED;
   const disc = v2 * v2 - G * (G * R * R + 2 * dy * v2);
@@ -21,7 +21,7 @@ const MAX_DROPS = 4000; // trois lances + la bruine du largage
 const MAX_CHUNKS = 560; // gros blocs d'eau du Canadair
 const MAX_FOAM = 900;
 
-// Part de vitesse horizontale de l'avion conservée par l'eau larguée —
+// Part de vitesse horizontale de l'avion conservée par l'eau larguée -
 // le Canadair s'en sert pour larguer EN AMONT de la ligne visée
 export const BOMB_CARRY = 0.42;
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
@@ -124,7 +124,7 @@ export class WaterSystem {
 
   // Émission continue depuis le bout de buse, dans la direction du canon.
   // Cœur de jet serré + auréole de bruine plus lente autour.
-  // rate : débit en gouttes/s — réduit pour les lances de la brigade IA (perf)
+  // rate : débit en gouttes/s - réduit pour les lances de la brigade IA (perf)
   emit(tip, dir, dt, rate = 300) {
     this.emitCarry += dt * rate;
     while (this.emitCarry >= 1) {
@@ -144,7 +144,7 @@ export class WaterSystem {
     }
   }
 
-  // Largage du Canadair : MUR d'eau — débit énorme, gros paquets qui plongent
+  // Largage du Canadair : MUR d'eau - débit énorme, gros paquets qui plongent
   // en rideau continu depuis les portes ventrales. L'eau perd vite l'élan de
   // l'avion (BOMB_CARRY) et s'abat presque à la verticale : vraie cascade.
   emitBomb(pos, planeVel, dt) {

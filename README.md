@@ -1,6 +1,6 @@
 # Pyreline
 
-Jeu de lutte contre les feux de forêt dans le navigateur — three.js, 100 % côté client.
+Jeu de lutte contre les feux de forêt dans le navigateur - three.js, 100 % côté client.
 
 Vous commandez une unité de camions-citernes (vous + 2 renforts IA) dans un monde procédural infini : plaines cultivées, forêts denses, montagnes. Des incendies se déclarent, poussés par le vent et le relief ; à vous de les contenir à la lance, de mouiller des barrières préventives, d'appeler le renfort du secteur, et de coordonner Canadairs et hélicoptère bombardier d'eau depuis la vue aérienne.
 
@@ -42,12 +42,12 @@ npm run build   # build de production dans dist/
 
 ## Architecture
 
-- `src/terrain.js` — monde procédural infini (chunks streamés, biomes par champs de bruit, route, végétation instanciée)
-- `src/fire.js` — feu : automate cellulaire creux (seul le front actif est simulé), vent + pente + combustible lu dans les biomes, persistance au streaming
-- `src/ai.js`, `src/brigade.js`, `src/convoy.js` — conduite et cerveau pompier des camions IA
-- `src/canadair.js`, `src/heli.js` — moyens aériens
-- `src/hud.js`, `src/settings.js` — combiné de bord, compas, aide contextuelle, menu paramètres
-- `src/main.js` — boucle, caméra, entrées, poste de commandement
+- `src/terrain.js` - monde procédural infini (chunks streamés, biomes par champs de bruit, route, végétation instanciée)
+- `src/fire.js` - feu : automate cellulaire creux (seul le front actif est simulé), vent + pente + combustible lu dans les biomes, persistance au streaming
+- `src/ai.js`, `src/brigade.js`, `src/convoy.js` - conduite et cerveau pompier des camions IA
+- `src/canadair.js`, `src/heli.js` - moyens aériens
+- `src/hud.js`, `src/settings.js` - combiné de bord, compas, aide contextuelle, menu paramètres
+- `src/main.js` - boucle, caméra, entrées, poste de commandement
 
 ## Déploiement
 

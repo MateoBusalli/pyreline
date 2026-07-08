@@ -23,7 +23,7 @@ export function setVegVisible(grass, wheat) { showGrass = grass; showWheat = whe
 // Le système de feu (fire.js) enregistre ici sa source d'état : degré de
 // brûlure 0..1 en un point. Les chunks se reconstruisant à l'identique depuis
 // la seed, cette source est consultée au (re)build pour re-carboniser sol,
-// arbres et herbe des zones déjà touchées — l'incendie survit au streaming.
+// arbres et herbe des zones déjà touchées - l'incendie survit au streaming.
 let scorchAt = null;
 export function setScorchSource(fn) { scorchAt = fn; }
 
@@ -35,7 +35,7 @@ function smoothstep(a, b, x) {
 // ============================== BIOMES ======================================
 // Champs de bruit à TRÈS basse fréquence : un biome s'étend sur des kilomètres
 // et se traverse en minutes. On passe des champs aux forêts denses, puis aux
-// contreforts et aux montagnes — jamais de patchwork qui change tous les 50 m.
+// contreforts et aux montagnes - jamais de patchwork qui change tous les 50 m.
 
 // 0 = plaine, 1 = pleine montagne (massifs de ~4 km)
 export function mountainness(x, z) {
@@ -49,7 +49,7 @@ export function biomeAt(x, z) {
   return 'plaine';
 }
 
-// > 0 : pays boisé, < 0 : pays ouvert (bocage, cultures) — ~2,5 km
+// > 0 : pays boisé, < 0 : pays ouvert (bocage, cultures) - ~2,5 km
 function woodland(x, z) {
   return noise.noise2D(x * 0.00042 + 17, z * 0.00042);
 }
@@ -100,7 +100,7 @@ function terrainCoarse(x, z) {
 function terrainHeight(x, z) {
   const m = mountainness(x, z);
   const farm = farmness(x, z, m);
-  // Plaines : ondulations douces — et les champs sont encore plus plats
+  // Plaines : ondulations douces - et les champs sont encore plus plats
   let h = (noise.noise2D(x * 0.0016, z * 0.0016) * 7
          + noise.noise2D(x * 0.005, z * 0.005) * 2.4
          + noise.noise2D(x * 0.02, z * 0.02) * 0.6) * (1 - farm * 0.55);
@@ -109,7 +109,7 @@ function terrainHeight(x, z) {
   if (wood > 0) h += wood * (1 - m) * noise.noise2D(x * 0.0045 + 8, z * 0.0045) * 5;
   // Montagnes : grandes crêtes « ridged », sous-crêtes, rugosité rocheuse.
   // Jusqu'à ~200 m de haut : on les voit venir de loin, on les longe, on les
-  // monte — on ne les traverse pas d'un coup de bosse.
+  // monte - on ne les traverse pas d'un coup de bosse.
   if (m > 0.001) {
     const r1 = 1 - Math.abs(noise.noise2D(x * 0.0008 + 100, z * 0.0008));
     let r = r1 * r1;
@@ -145,7 +145,7 @@ function roadCenterXRaw(z) {
 }
 
 // roadCenterX est appelé partout (physique, herbe, couleurs) : mémoïsé sur une
-// grille de 25 cm — le tracé varie de quelques mm à cette échelle.
+// grille de 25 cm - le tracé varie de quelques mm à cette échelle.
 const rxMemo = new Map();
 export function roadCenterX(z) {
   const k = Math.round(z * 4);
@@ -166,7 +166,7 @@ export function roadDist(x, z) {
 // le long du tracé (profRaw), puis on applique une érosion conique : la route
 // en un point ne peut jamais être plus haute que « n'importe quel point du
 // profil + pente max × distance ». Résultat : elle monte les cols en rampe
-// tenue, les entaille au sommet (déblai), remblaie les creux — exactement le
+// tenue, les entaille au sommet (déblai), remblaie les creux - exactement le
 // travail d'un tracé routier réel. Et comme les lacets rallongent le chemin
 // parcouru pour le même Δz, la pente RESSENTIE est encore plus douce.
 const PROF_STEP = 20;         // grille du profil brut
@@ -291,7 +291,7 @@ export function slopeAt(x, z, target = new THREE.Vector2()) {
 
 // ============================ COULEURS DU SOL ===============================
 // Palette « Firewatch » : verts olive/sauge réchauffés, moins saturés que le
-// vert jouet d'origine — le monde tire vers l'affiche de parc national
+// vert jouet d'origine - le monde tire vers l'affiche de parc national
 const cGrassA = new THREE.Color('#7cab49');
 const cGrassB = new THREE.Color('#9dbe5e');
 const cGrassDark = new THREE.Color('#5d8a3c'); // creux d'herbe plus sombres
@@ -312,7 +312,7 @@ const CROP_COLORS = ['#d3bd60', '#a8c85e', '#6fae4b', '#9c7a4e', '#c9d06a']
 function fieldColor(wx, wz, target) {
   const q = fieldPatch(wx, wz);
   target.copy(CROP_COLORS[q]);
-  // Rangs de semis/labour, orientés différemment selon la culture — bien
+  // Rangs de semis/labour, orientés différemment selon la culture - bien
   // marqués sur le labour nu (sinon la parcelle est une nappe unie)
   const a = q * 0.9 + 0.35;
   const row = Math.sin((wx * Math.cos(a) + wz * Math.sin(a)) * 0.8);
@@ -320,7 +320,7 @@ function fieldColor(wx, wz, target) {
   return target;
 }
 
-// Herbe du terrain en un point donné — partagé avec le fondu des bords de piste
+// Herbe du terrain en un point donné - partagé avec le fondu des bords de piste
 function grassColor(wx, wz, target) {
   const patch = noise.noise2D(wx * 0.02, wz * 0.02) * 0.5 + 0.5;
   target.copy(cGrassA).lerp(cGrassB, patch);
@@ -409,7 +409,7 @@ const rockGeo = new THREE.IcosahedronGeometry(1, 0);
 const baleGeo = new THREE.CylinderGeometry(0.75, 0.75, 1.3, 12);
 baleGeo.rotateZ(Math.PI / 2);
 baleGeo.translate(0, 0.75, 0);
-// Touffe de céréales : cinq tiges inclinées coiffées d'un épi — instanciée en
+// Touffe de céréales : cinq tiges inclinées coiffées d'un épi - instanciée en
 // rangs alignés sur les bandes peintes au sol, les champs poussent en 3D
 function makeWheatGeo() {
   const parts = [];
@@ -469,13 +469,13 @@ const baleMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: 
 const wheatMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
 const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
 // Piste en ombrage LISSÉ : en flat shading, chaque facette inclinée par une
-// ornière devenait une tache sombre polygonale — lissée, l'ornière redevient
+// ornière devenait une tache sombre polygonale - lissée, l'ornière redevient
 // un sillon doux et continu qui suit la route.
 const trailMat = new THREE.MeshStandardMaterial({ vertexColors: true });
 
 // --- Grain de matière : LE remède au rendu « plastique ». Un bruit tuilable
-// échantillonné en espace monde à deux échelles — granulation fine (~6 m de
-// tuile) + taches larges (~75 m) — module la couleur du sol. Aucune grande
+// échantillonné en espace monde à deux échelles - granulation fine (~6 m de
+// tuile) + taches larges (~75 m) - module la couleur du sol. Aucune grande
 // surface ne reste parfaitement unie, comme sur une affiche sérigraphiée. ---
 function makeGrainTexture() {
   const c = document.createElement('canvas');
@@ -515,9 +515,9 @@ function addGroundGrain(mat) {
 addGroundGrain(terrainMat);
 
 // La piste, elle, reçoit le grain + un FONDU D'ALPHA vers ses bords : au lieu
-// d'imiter la couleur du terrain (toujours à côté — herbe, champs, brûlé…),
+// d'imiter la couleur du terrain (toujours à côté - herbe, champs, brûlé…),
 // le ruban devient transparent et laisse voir le vrai sol dessous. L'accord
-// est parfait par construction — fini l'effet « scotch posé sur le terrain ».
+// est parfait par construction - fini l'effet « scotch posé sur le terrain ».
 trailMat.transparent = true;
 trailMat.onBeforeCompile = (shader) => {
   shader.uniforms.uGrain = { value: grainTex };
@@ -542,7 +542,7 @@ const OAT_COLORS = ['#c4ca6c', '#b8c161', '#cdd37a'].map((c) => new THREE.Color(
 const SPROUT_COLORS = ['#7cbf4e', '#8fca5a', '#6cb047'].map((c) => new THREE.Color(c));
 const DEADWOOD_COLORS = ['#8a7a5f', '#7b6a52', '#96856a'].map((c) => new THREE.Color(c));
 
-// Teinte par instance : chaque arbre dévie un peu de sa couleur de palette —
+// Teinte par instance : chaque arbre dévie un peu de sa couleur de palette -
 // casse la répétition des 4-5 teintes quand une forêt entière est à l'écran
 function vary(rng, base) {
   const c = base.clone();
@@ -578,7 +578,7 @@ function trailColor(off, wx, wz, target) {
   target.lerp(cMossy, Math.exp(-c * c) * 0.3 * (1 - m));
   // Grain de clarté très léger et large
   target.offsetHSL(0, 0, noise.noise2D(wx * 0.1, wz * 0.1) * 0.006);
-  // Léger voile de poussière sèche vers l'accotement — la transition vers le
+  // Léger voile de poussière sèche vers l'accotement - la transition vers le
   // terrain est faite par le fondu d'ALPHA du ruban (voir trailMat), plus
   // par une imitation de couleur
   const bite = noise.noise2D(wz * 0.07, 5.5) * 0.35;
@@ -802,7 +802,7 @@ function buildChunk(cx, cz) {
     const wz = originZ + pos.getZ(i);
     let y = heightAt(wx, wz);
     // Jupe sous le ruban de piste : la grille du sol (~1,7 m) ne résout pas
-    // les ornières/bourrelets fins — sans ça, ses gros triangles percent le
+    // les ornières/bourrelets fins - sans ça, ses gros triangles percent le
     // ruban par endroits et font des taches sombres sur la route.
     const dRoad = roadDist(wx, wz);
     if (dRoad < RIBBON_HALF + 0.5) {
@@ -850,7 +850,7 @@ function buildChunk(cx, cz) {
     const treeline = treelineAt(wx, wz);
     const n = normalAt(wx, wz);
 
-    // Haute montagne : plus d'arbres — éboulis et gros blocs seulement
+    // Haute montagne : plus d'arbres - éboulis et gros blocs seulement
     if (h > treeline) {
       if (rng() < 0.2 + m * 0.2 && n.y > 0.55) {
         const s = 0.6 + rng() * 1.8;
@@ -1052,7 +1052,7 @@ function buildChunk(cx, cz) {
     }
   }
 
-  // Décoration de prairie : remplit les prés ouverts à toute distance —
+  // Décoration de prairie : remplit les prés ouverts à toute distance -
   // mais pas les cultures (un champ semé reste net) ni la haute montagne.
   for (let i = 0; i < 150; i++) {
     const wx = originX + (rng() - 0.5) * CHUNK_SIZE;
@@ -1112,7 +1112,7 @@ function buildChunk(cx, cz) {
   return { group, colliders, ground: mesh, veg, ox: originX, oz: originZ };
 }
 
-// Rayon d'herbe autour du joueur (en chunks) — bien plus court que la vue :
+// Rayon d'herbe autour du joueur (en chunks) - bien plus court que la vue :
 // l'herbe ne vit que dans un disque proche, le frustum culling fait le reste.
 const GRASS_RADIUS = 2;
 
@@ -1127,7 +1127,7 @@ export class ChunkManager {
   }
 
   // Masque/affiche l'herbe déjà construite (vue aérienne : les brins
-  // subpixels scintillaient comme des flashs avec le sharpen + bloom —
+  // subpixels scintillaient comme des flashs avec le sharpen + bloom -
   // et de 215 m on ne les voit de toute façon pas)
   setGrassShown(v) {
     if (this.grassShown === v) return;
@@ -1139,7 +1139,7 @@ export class ChunkManager {
 
   // Carbonise une zone chargée : sol fondu vers la cendre, végétation
   // noircie, herbe rasée. Les chunks non chargés récupéreront le même état à
-  // la reconstruction via la source scorchAt — appelé par le feu à chaque
+  // la reconstruction via la source scorchAt - appelé par le feu à chaque
   // embrasement de cellule, le front laisse sa trace en temps réel.
   scorch(x, z, r) {
     const r2 = r * r;

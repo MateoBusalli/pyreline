@@ -1,5 +1,5 @@
 /* Palette « garde-forestier » : crème papier sur brun chaud, accents orange
-   feu et vert sauge — assortie au curseur et au ton Firewatch du jeu. Le
+   feu et vert sauge - assortie au curseur et au ton Firewatch du jeu. Le
    talkie-walkie garde volontairement son look radio à écran phosphore. */
 :root {
   --paper: rgba(243, 231, 205, 0.93);      /* crème papier translucide */
@@ -78,7 +78,7 @@ canvas {
   align-items: stretch;
   gap: 14px;
   padding: 14px 30px 16px;
-  /* Tôle peinte crème, galbée : reflet en haut, ombrage vers le bas —
+  /* Tôle peinte crème, galbée : reflet en haut, ombrage vers le bas -
      l'esprit tableau de bord de camion 70s / tour de guet */
   background:
     radial-gradient(120% 90% at 50% 0%, #f7ecd4 0%, #e9d7b2 55%, #d8c199 100%);
@@ -167,7 +167,7 @@ canvas {
 }
 
 /* Secteur de feu : pulsation en OPACITÉ (l'élément porte le rotate d'azimut,
-   donc pas de transform CSS dessus — aucun conflit, aucun saut de position). */
+   donc pas de transform CSS dessus - aucun conflit, aucun saut de position). */
 .fire-mark {
   animation: markPulse 0.95s ease-in-out infinite;
 }
@@ -253,7 +253,7 @@ canvas {
   transition: background 0.2s;
 }
 
-/* Seule l'ICÔNE tourne au survol — le bouton, lui, ne bouge pas */
+/* Seule l'ICÔNE tourne au survol - le bouton, lui, ne bouge pas */
 #gear span {
   display: inline-block;
   transition: transform 0.4s ease;
@@ -404,7 +404,7 @@ canvas {
   background: #f0793a;
 }
 
-/* ===== Talkie-walkie (bas-gauche) : appel des renforts — style radio
+/* ===== Talkie-walkie (bas-gauche) : appel des renforts - style radio
    conservé tel quel, c'est un OBJET, pas un panneau d'interface ===== */
 #radio {
   position: fixed;

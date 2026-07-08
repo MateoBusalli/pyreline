@@ -113,7 +113,7 @@ function buildTruckMesh() {
   add(rbox(2.26, 0.45, 0.42, 0.04), red, 0, 0.92, 0.86, null, false);
   add(rbox(2.26, 0.4, 1.22, 0.05), red, 0, 0.95, -0.46, null, false);
   add(rbox(2.26, 0.4, 0.34, 0.05), red, 0, 0.95, -3.0, null, false);
-  // Bas de caisse continu : raccords rouges entre les jupes et les arches —
+  // Bas de caisse continu : raccords rouges entre les jupes et les arches -
   // la ligne rouge court sous les portes, seule l'ouverture de roue reste noire
   for (const s of [-1, 1]) {
     for (const cz of [1.0, 2.88, -1.0, -2.88]) {
@@ -133,7 +133,7 @@ function buildTruckMesh() {
   // ===== CABINE DOUBLE : un seul volume arrondi (pas d'effet « couvercle ») =====
   add(rbox(2.3, 1.66, 2.5, 0.1), red, 0, 1.93, 1.9);
   // Avant monobloc : nez + pente de pare-brise extrudés d'une seule pièce
-  // avec chanfrein — le pare-brise est une facette du corps, pas un ajout.
+  // avec chanfrein - le pare-brise est une facette du corps, pas un ajout.
   {
     const prof = new THREE.Shape();
     // shapeX = -z (le rotateY(π/2) qui suit inverse l'axe)
@@ -177,7 +177,7 @@ function buildTruckMesh() {
   add(box(0.4, 0.14, 0.03), white, 0, 0.6, 3.39, null, false);             // plaque avant
 
   // ===== PORTES : rainure de contour sombre + panneau fin qui affleure,
-  // vitrage encastré à cadre fin — intégrées au flanc, plus « collées » dessus
+  // vitrage encastré à cadre fin - intégrées au flanc, plus « collées » dessus
   for (const sx of [-1, 1]) {
     for (const dz of [2.52, 1.38]) {
       add(box(0.04, 1.46, 1.02), redDark, sx * 1.16, 1.8, dz, null, false);   // rainure de contour
@@ -254,7 +254,7 @@ function buildTruckMesh() {
     add(cylY(0.03, 0.14, 8), steel, sx * 1.0, 2.79, -2.85, null, false);
   }
   // Relief du sommet blanc : trappes de remplissage, trappe d'accès,
-  // passerelles antidérapantes et évent — fini la dalle plate
+  // passerelles antidérapantes et évent - fini la dalle plate
   for (const hz of [-1.4, -2.3]) {
     add(cylY(0.16, 0.02, 16), steelDark, 0.62, 2.74, hz, null, false);   // collerette
     add(cylY(0.15, 0.05, 16), red, 0.62, 2.75, hz);                      // trappe ronde
@@ -391,7 +391,7 @@ function buildTruckMesh() {
   add(cylY(0.018, 0.5, 6), dark, 0.85, 2.95, 1.1, null, false); // antenne
 
   // ===== SIGNALISATION LUMINEUSE =====
-  // Lentille de gyro opaque (même plastique givré que la lightbar) —
+  // Lentille de gyro opaque (même plastique givré que la lightbar) -
   // l'animation reste visible : le dôme pulse et un segment balaie l'extérieur
   const domeMat = new THREE.MeshStandardMaterial({
     color: '#2d4a7d', roughness: 0.7, emissive: '#4d8dff', emissiveIntensity: 0.05,
@@ -402,7 +402,7 @@ function buildTruckMesh() {
   });
   const ledMatA = new THREE.MeshStandardMaterial({ color: '#2d4a7d', emissive: '#4d8dff', emissiveIntensity: 0 });
   const ledMatB = new THREE.MeshStandardMaterial({ color: '#2d4a7d', emissive: '#4d8dff', emissiveIntensity: 0 });
-  // Capots dépolis de la lightbar : plastique givré bleu foncé, opaque —
+  // Capots dépolis de la lightbar : plastique givré bleu foncé, opaque -
   // les LEDs sont invisibles, c'est tout le demi-capot qui s'illumine.
   const frosted = (o = {}) => new THREE.MeshStandardMaterial({
     color: '#2d4a7d', roughness: 0.8, emissive: '#4d8dff', emissiveIntensity: 0.04, ...o,
@@ -606,7 +606,7 @@ export class Car {
 
   // Oriente la lance vers un point du monde (repos vers l'avant si null).
   // L'azimut se calcule en repère camion, l'élévation est fournie par la
-  // balistique du jet — le canon tourne donc réellement vers là où l'eau part.
+  // balistique du jet - le canon tourne donc réellement vers là où l'eau part.
   updateCannon(dt, targetWorld, elevTarget = 0.53) {
     let wantYaw = 0;
     let wantElev = 0.53;
@@ -778,14 +778,14 @@ export class Car {
     if (this.beaconsOn) {
       for (const r of this.beacons.rotors) r.rotation.y -= 17 * dt;
       // Effet de balayage : le dôme et le miroir s'embrasent à chaque tour,
-      // au passage du faisceau — même halo bloom que les LEDs
+      // au passage du faisceau - même halo bloom que les LEDs
       const sweep = Math.pow(Math.max(0, Math.sin(this.beacons.rotors[0].rotation.y)), 6);
       this.beacons.domeMat.emissiveIntensity = 0.5 + sweep * 3.2;
       this.beacons.rotorMat.emissiveIntensity = 3.0 + sweep * 3.5;
       const t = this._time;
       const phase = (t * 2.1) % 1;
       // Chaque côté remplit sa demi-période : 2 flashs collés, puis l'autre
-      // côté enchaîne immédiatement — aucun temps mort dans le cycle.
+      // côté enchaîne immédiatement - aucun temps mort dans le cycle.
       const dbl = (p) => (p < 0.21 || (p >= 0.27 && p < 0.5)) ? 5 : 0;
       this.beacons.ledMatA.emissiveIntensity = dbl(phase);
       this.beacons.ledMatB.emissiveIntensity = dbl((phase + 0.5) % 1);

@@ -6,13 +6,13 @@ import {
 } from './terrain.js';
 
 // Feu de forêt : automate cellulaire CREUX. Le monde étant infini, il n'y a
-// pas de grille globale — les cellules (5 m) ne sont créées qu'autour des
+// pas de grille globale - les cellules (5 m) ne sont créées qu'autour des
 // foyers, et seul le front actif (cellules en feu + voisines) est simulé, à
 // cadence fixe. Le combustible d'une cellule se lit dans les champs de biome
 // existants : la forêt dense flambe, les cultures crépitent, la roche et la
 // piste ne prennent pas. La propagation est poussée par le vent et accélérée
 // en montée ; l'eau des lances et du Canadair humidifie les cellules, ce qui
-// absorbe la chaleur avant la jauge d'ignition — une barrière qui sèche.
+// absorbe la chaleur avant la jauge d'ignition - une barrière qui sèche.
 
 export const CELL = 5;        // taille de cellule (16 par bord de chunk)
 const TICK = 0.3;             // cadence de simulation (s)
@@ -23,6 +23,7 @@ const FAR_EXTINGUISH = 2000;  // feu abandonné : tout le front à + de 2 km →
 const MAX_FLAMES = 900;
 const MAX_SMOKE = 700;
 const MAX_WET = 500;
+const WET_TILES = 1500; // tuiles du décalque humide (cellules mouillées + couronne)
 
 // 8 voisins : [dx, dz, 1/distance]
 const D = Math.SQRT1_2;
@@ -114,10 +115,10 @@ export class FireSystem {
     // des disques. Le blending multiplicatif assombrit/refroidit le sol réel
     // (terre, herbe ou brûlé) : ça lit « sol mouillé », pas « rond posé ». ---
     const wetGeo = new THREE.BufferGeometry();
-    this._wetPos = new Float32Array(MAX_WET * 9 * 3);
-    this._wetA = new Float32Array(MAX_WET * 9);
-    this._wetIdx = new Uint16Array(MAX_WET * 24);
-    const wetNorm = new Float32Array(MAX_WET * 9 * 3);
+    this._wetPos = new Float32Array(WET_TILES * 9 * 3);
+    this._wetA = new Float32Array(WET_TILES * 9);
+    this._wetIdx = new Uint16Array(WET_TILES * 24);
+    const wetNorm = new Float32Array(WET_TILES * 9 * 3);
     for (let i = 1; i < wetNorm.length; i += 3) wetNorm[i] = 1; // requis par la passe d'AO
     wetGeo.setAttribute('position', new THREE.BufferAttribute(this._wetPos, 3).setUsage(THREE.DynamicDrawUsage));
     wetGeo.setAttribute('aWet', new THREE.BufferAttribute(this._wetA, 1).setUsage(THREE.DynamicDrawUsage));
@@ -151,7 +152,7 @@ export class FireSystem {
     setScorchSource((x, z) => this.scorchAt(x, z));
   }
 
-  // Degré de brûlure en un point — consulté par terrain.js à la reconstruction
+  // Degré de brûlure en un point - consulté par terrain.js à la reconstruction
   scorchAt(x, z) {
     const c = this.cells.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`);
     if (!c) return 0;
@@ -235,7 +236,7 @@ export class FireSystem {
   }
 
   // Impact d'eau : humidifie les cellules du rayon, éteint ce qui brûle.
-  // Arroser AVANT le feu crée la barrière humide — c'est le cœur du gameplay.
+  // Arroser AVANT le feu crée la barrière humide - c'est le cœur du gameplay.
   douse(x, z, r, amount) {
     const i0 = Math.floor((x - r) / CELL), i1 = Math.floor((x + r) / CELL);
     const j0 = Math.floor((z - r) / CELL), j1 = Math.floor((z + r) / CELL);
@@ -277,7 +278,7 @@ export class FireSystem {
     for (const c of [...this.active]) {
       c.life -= TICK;
       if (c.life <= 0) { this._burnOut(c); continue; }
-      // Vapeur : une cellule en feu évapore l'eau qu'elle reçoit — un jet
+      // Vapeur : une cellule en feu évapore l'eau qu'elle reçoit - un jet
       // qui ne fait que passer ne l'éteindra pas
       if (c.wet > 0) c.wet = Math.max(0, c.wet - TICK * 0.3);
       const intensity = 0.5 + c.fuel;
@@ -372,7 +373,7 @@ export class FireSystem {
     }
 
     // Incendie abandonné : quand TOUT le front est à plus de FAR_EXTINGUISH
-    // du joueur (distance à la cellule la plus proche), on éteint en silence —
+    // du joueur (distance à la cellule la plus proche), on éteint en silence -
     // aucune raison de simuler, d'émettre flammes et fumée et de carboniser
     // des chunks pour un feu hors de vue et hors d'atteinte.
     if (this.info.burning > 0 && this.info.dist > FAR_EXTINGUISH) {
@@ -390,7 +391,7 @@ export class FireSystem {
 
   // Ligne de largage idéale pour un Canadair IA : traverse la cellule la plus
   // SOUS LE VENT du front (là où le feu court), perpendiculaire au vent, un
-  // cran en avant — on mouille là où le feu va arriver. Remplit a et b.
+  // cran en avant - on mouille là où le feu va arriver. Remplit a et b.
   dropLine(a, b) {
     if (this.active.size === 0) return false;
     const cx = this.info.cx, cz = this.info.cz;
@@ -418,7 +419,7 @@ export class FireSystem {
     for (let i = 0; i < count; i++) {
       const f = this.flames[i];
       // Feedback d'arrosage : la flamme rapetisse à mesure que l'humidité de
-      // sa cellule approche du seuil d'extinction (0.55) — on VOIT le jet gagner
+      // sa cellule approche du seuil d'extinction (0.55) - on VOIT le jet gagner
       const damp = 1 - Math.min(1, f.cell.wet / 0.55) * 0.8;
       const sy = f.s * damp * (0.8 + 0.28 * Math.sin(t * 11 + f.ph) + 0.14 * Math.sin(t * 23 + f.ph * 1.7));
       const sx = f.s * (0.7 + 0.3 * damp) * (0.85 + 0.15 * Math.sin(t * 17 + f.ph * 2.3));
@@ -484,9 +485,13 @@ export class FireSystem {
     if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
   }
 
-  // Reconstruit le décalque humide — seulement quand l'état a changé (arrosage,
+  // Reconstruit le décalque humide - seulement quand l'état a changé (arrosage,
   // séchage à cadence de tick, ignition), jamais à chaque frame. Les hauteurs
   // du terrain sont mises en cache par cellule (le relief ne bouge pas).
+  // On dessine les cellules humides ET leur couronne de cellules sèches :
+  // l'intensité par sommet est la MOYENNE des cellules qui le partagent (les
+  // sèches comptent zéro) → le fondu descend jusqu'à zéro hors de la flaque,
+  // en taches arrondies - plus de carrés.
   _updateWet() {
     if (!this._wetDirty) return;
     this._wetDirty = false;
@@ -494,11 +499,19 @@ export class FireSystem {
       const c = this.cells.get(`${i},${j}`);
       return c && c.st === 0 ? Math.min(1, c.wet * 1.4) : 0;
     };
+    const tiles = new Set();
+    for (const c of this.wetCells) {
+      for (let dj = -1; dj <= 1; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          tiles.add(this._cellAt(c.ix + di, c.iz + dj));
+        }
+      }
+    }
     let vi = 0;
     let ii = 0;
     const H = CELL / 2;
-    for (const c of this.wetCells) {
-      if (vi + 9 > MAX_WET * 9) break;
+    for (const c of tiles) {
+      if (vi + 9 > WET_TILES * 9) break;
       if (!c._wetHs) {
         c._wetHs = new Float32Array(9);
         for (let b = 0; b < 3; b++) {
@@ -513,8 +526,9 @@ export class FireSystem {
         const zs = b === 1 ? [c.iz] : b === 0 ? [c.iz - 1, c.iz] : [c.iz, c.iz + 1];
         for (let a = 0; a < 3; a++) {
           const xs = a === 1 ? [c.ix] : a === 0 ? [c.ix - 1, c.ix] : [c.ix, c.ix + 1];
-          let w = 0;
-          for (const i of xs) for (const j of zs) { const v = wetOf(i, j); if (v > w) w = v; }
+          let w = 0, n = 0;
+          for (const i of xs) for (const j of zs) { w += wetOf(i, j); n++; }
+          w /= n;
           const p3 = vi * 3;
           this._wetPos[p3] = c.ix * CELL + a * H;
           this._wetPos[p3 + 1] = c._wetHs[b * 3 + a];

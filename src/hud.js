@@ -172,7 +172,7 @@ function buildCompass() {
 }
 
 // Talkie-walkie (bas-gauche) : combiné toujours visible qui « émet » quand on
-// appelle des renforts — antenne à ondes animées, LED d'émission, bulle message.
+// appelle des renforts - antenne à ondes animées, LED d'émission, bulle message.
 function buildRadio() {
   const svg = svgEl('svg', { viewBox: '0 0 60 124', width: 54, height: 112, class: 'radio-svg' });
   // Antenne + tige + embout
@@ -215,7 +215,7 @@ function buildRadio() {
 
 const WIND_LABELS = ['faible', 'modéré', 'fort'];
 
-// Icônes outils dessinées à la main (style « tampon » assorti au curseur) —
+// Icônes outils dessinées à la main (style « tampon » assorti au curseur) -
 // fill=currentColor : la couleur suit le CSS du slot
 const ICON = {
   truck: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
@@ -286,7 +286,7 @@ export class Hud {
     const info = document.createElement('div');
     info.id = 'compInfo';
     info.innerHTML = `
-      <div class="cinfo"><span class="ck wind">Vent</span><span id="windTxt">—</span></div>
+      <div class="cinfo"><span class="ck wind">Vent</span><span id="windTxt">-</span></div>
       <div class="cinfo firel"><span class="ck fire">Feu</span><span id="fireTxt">calme</span></div>`;
     comp.appendChild(info);
     this.windTxt = info.querySelector('#windTxt');
@@ -330,7 +330,7 @@ export class Hud {
   }
 
   // Message radio : le talkie « émet » (ondes + LED) et affiche le texte
-  // quelques secondes — appelé à l'appel/renvoi des renforts
+  // quelques secondes - appelé à l'appel/renvoi des renforts
   radioMessage(text) {
     this.radioMsg.textContent = text;
     this.radio.classList.add('tx');
@@ -346,7 +346,7 @@ export class Hud {
       if (s.tool === 1) {
         r.push(
           ['Clic D', 'sélectionner un camion (Maj : plusieurs)'],
-          ['Clic D sol', 'y aller — ou arroser si c\'est sur le feu'],
+          ['Clic D sol', 'y aller - ou arroser si c\'est sur le feu'],
           ['T', 'lance on/off'],
           ['X', 'reprise autonome'],
           ['R', 'rappel'],
@@ -404,7 +404,7 @@ export class Hud {
     this.needle.setAttribute('transform', `translate(${CX},${CY}) rotate(${(A0 + (v / MAX_KMH) * SWEEP).toFixed(2)})`);
     this.digital.textContent = Math.round(s.kmh);
 
-    // Odomètre : "0012.3" — on ne touche au DOM que si un rouleau tourne
+    // Odomètre : "0012.3" - on ne touche au DOM que si un rouleau tourne
     const str = Math.min(9999.9, s.km).toFixed(1).padStart(6, '0');
     if (str !== this._odoStr) {
       this._odoStr = str;

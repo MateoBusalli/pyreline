@@ -158,7 +158,7 @@ composer.addPass(new RenderPass(scene, camera));
 const gtao = new GTAOPass(scene, camera, rtSize.x, rtSize.y);
 gtao.output = GTAOPass.OUTPUT.Default;
 // Rayon élargi : l'ombrage de contact englobe le pied des arbres, les rochers
-// et les camions — les objets s'ancrent au sol au lieu de flotter dessus
+// et les camions - les objets s'ancrent au sol au lieu de flotter dessus
 gtao.updateGtaoMaterial({ radius: 1.0, distanceExponent: 1.0, thickness: 1.0, scale: 1.0, samples: 16 });
 composer.addPass(gtao);
 
@@ -211,7 +211,7 @@ const gradeShader = {
       float d = distance(vUv, vec2(0.5));
       c *= mix(1.0, smoothstep(0.95, 0.25, d), vignette);
       // Grain de pellicule discret : casse le banding des dégradés (ciel,
-      // brume, champs) et donne le côté « imprimé » — anti-rendu-de-synthèse
+      // brume, champs) et donne le côté « imprimé » - anti-rendu-de-synthèse
       float fg = fract(sin(dot(vUv * 917.31 + fract(time * 0.37) * 41.7, vec2(12.9898, 78.233))) * 43758.5453);
       c += (fg - 0.5) * 0.018;
       gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
@@ -308,7 +308,7 @@ window.addEventListener('keydown', (e) => {
     convoy.toggle(car); // appeler/renvoyer les renforts
     hud.radioMessage(convoy.active ? 'Renfort demandé, on arrive' : 'Bien reçu, retour à la base');
   }
-  // F : départ de feu sous le curseur (bac à sable — marche aussi en vue aérienne)
+  // F : départ de feu sous le curseur (bac à sable - marche aussi en vue aérienne)
   if (e.code === 'KeyF' && !e.repeat && raymarchCursor(orderPt, 500)) {
     fire.ignite(orderPt.x, orderPt.z);
   }
@@ -383,7 +383,7 @@ function makeRing(color, rIn, rOut) {
 }
 const aimRing = makeRing('#cfeaff', 0.55, 0.8);
 // Marqueurs d'ordres des renforts : sélection (blanc), destination (bleu),
-// cible d'arrosage (orange) — un jeu de rings par renfort
+// cible d'arrosage (orange) - un jeu de rings par renfort
 const selRing = makeRing('#ffffff', 1.9, 2.3);
 const gotoRings = [makeRing('#7ec8ff', 0.7, 1.05), makeRing('#7ec8ff', 0.7, 1.05)];
 const waterRings = [makeRing('#ffb35c', 0.7, 1.05), makeRing('#ffb35c', 0.7, 1.05)];
@@ -426,7 +426,7 @@ function strikeReady() {
 }
 
 // --- Canadair IA (sécurité civile) : n'intervient que si l'incendie est
-// vraiment gros, et pas trop souvent — le gros du travail reste au joueur ---
+// vraiment gros, et pas trop souvent - le gros du travail reste au joueur ---
 const AI_STRIKE_MIN_CELLS = 90;
 let aiStrikeCooldown = 60; // délai avant la toute première intervention
 const aiDropA = new THREE.Vector3();
@@ -657,7 +657,7 @@ canvas.addEventListener('mousedown', (e) => {
         rtsOrderSmart(orderPt);
       }
     } else if (cmdTool === 2) {
-      // Tracé du largage Canadair — toujours un passage DOUBLE
+      // Tracé du largage Canadair - toujours un passage DOUBLE
       if (strikeReady() && raymarchCursor(dropA, 600)) {
         drawingDrop = true;
         dropWidth = 12.5;
@@ -754,7 +754,7 @@ window.addEventListener('mousemove', (e) => {
   idleTime = 0;
   camYaw -= e.movementX * 0.006;
   // Pitch autorisé SOUS l'horizon : la caméra vient alors buter au sol et la
-  // visée se lève vers le ciel (contre-plongée) — voir updateCamera
+  // visée se lève vers le ciel (contre-plongée) - voir updateCamera
   camPitch = Math.min(1.25, Math.max(-0.55, camPitch + e.movementY * 0.005)); // Y inversé
 });
 
@@ -788,7 +788,7 @@ function updateCommand(dt) {
     // Tons encre sur papier crème (cohérents avec la palette du HUD)
     if (cmdTool === 1) {
       dropBadge.textContent = rtsSelection.length
-        ? `${rtsSelection.length} sélectionné(s) — clic D : aller / arroser (sur le feu)`
+        ? `${rtsSelection.length} sélectionné(s) - clic D : aller / arroser (sur le feu)`
         : 'Clic D : sélectionner (Maj : plusieurs)';
       dropBadge.style.color = '#4a3524';
     } else if (cmdTool === 2) {
@@ -841,7 +841,7 @@ function updateCommand(dt) {
   }
   commandFocus.set(car.pos.x + cmdPanX, car.pos.y, car.pos.z + cmdPanZ);
   // Largage terminé (les deux appareils) : on efface le marqueur et on rend la
-  // main, en RESTANT en vue aérienne — seul V quitte le mode.
+  // main, en RESTANT en vue aérienne - seul V quitte le mode.
   const doneA = !canadair.busy || (canadair.state === 'outbound' && canadair.stateTime > 2);
   const doneB = !canadair2.busy || (canadair2.state === 'outbound' && canadair2.stateTime > 1);
   if (dropOrdered && doneA && doneB) {
@@ -1012,7 +1012,7 @@ function updateCamera(dt) {
   }
   desiredCamPos(tmp);
   // Contre-plongée : quand la position voulue passe sous le relief, la caméra
-  // reste posée au sol et l'excédent bascule la visée vers le CIEL — plus on
+  // reste posée au sol et l'excédent bascule la visée vers le CIEL - plus on
   // « descend », plus on regarde haut, au lieu de rester bloqué
   const wantFloor = heightAt(tmp.x, tmp.z) + 1.2;
   const skyTilt = Math.max(0, wantFloor - tmp.y);
@@ -1064,7 +1064,7 @@ function updateHUD(dt) {
   hud.update(dt, hudState);
 }
 
-// --- Ambiances « Firewatch » : tout le rendu bascule d'un coup — ciel, brume
+// --- Ambiances « Firewatch » : tout le rendu bascule d'un coup - ciel, brume
 // (accordée à l'horizon pour l'effet « couches de sérigraphie »), soleil,
 // rebond d'ambiance, étalonnage (saturation + split-tone) et bloom. Le look
 // vient de la direction artistique, pas du GPU : ce sont juste des couleurs. ---
@@ -1090,7 +1090,7 @@ const AMBIANCES = {
 };
 
 // Position du soleil relative au camion : plus il est bas (Y faible), plus
-// les ombres s'allongent et structurent l'image — réglé par l'ambiance
+// les ombres s'allongent et structurent l'image - réglé par l'ambiance
 const sunOff = new THREE.Vector3(90, 85, 40);
 
 function applyAmbiance(name) {
@@ -1186,7 +1186,7 @@ function loop() {
     fire.travel = distance;
     fire.update(dt, worldTime, car.pos);
     paint.update(worldTime);
-    // Vue aérienne : herbe masquée — les brins subpixels scintillaient
+    // Vue aérienne : herbe masquée - les brins subpixels scintillaient
     // (flashs au sol) une fois passés dans le sharpen et le bloom
     terrain.setGrassShown(!commandMode);
     updateGrass(worldTime);

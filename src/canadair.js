@@ -162,7 +162,7 @@ export class DropMarker {
     geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('uv', new THREE.BufferAttribute(this.uvs, 2).setUsage(THREE.DynamicDrawUsage));
     // Normales vers le haut OBLIGATOIRES : la passe d'occlusion ambiante rend
-    // toute la scène avec un matériau de normales — sans cet attribut elle
+    // toute la scène avec un matériau de normales - sans cet attribut elle
     // produit du NaN et le ruban s'affichait en rectangle noir.
     const normals = new Float32Array(count * 3);
     for (let i = 1; i < normals.length; i += 3) normals[i] = 1;
@@ -231,7 +231,7 @@ const DROP_ALT = 26;     // garde-sol pendant le largage
 const APPROACH = 520;    // distance de spawn avant la ligne (au-delà du brouillard)
 const EXIT = 560;        // distance de dégagement après la ligne
 // Avance balistique : l'eau conserve une part de la vitesse de l'avion et
-// tombe pendant ~1,5 s (vitesse verticale initiale comprise) — on largue donc
+// tombe pendant ~1,5 s (vitesse verticale initiale comprise) - on largue donc
 // EN AMONT pour qu'elle atterrisse exactement sur la ligne tracée.
 const BOMB_VY0 = 4.25; // vitesse verticale initiale moyenne des paquets d'eau
 const FALL_T = (Math.sqrt(BOMB_VY0 * BOMB_VY0 + 2 * 16 * (DROP_ALT - 1)) - BOMB_VY0) / 16;
@@ -324,7 +324,7 @@ export class Canadair {
     const onRun = this.s > -LEAD - 220 && this.s < this.lineLen - LEAD + 20;
     // Consigne FILTRÉE : les échantillons bruts de heightAt embarquent le
     // micro-relief (±1 m tous les ~25 m) et le max() saute d'un échantillon à
-    // l'autre — suivis tels quels, ils secouaient l'avion. Le filtre (τ ≈ 0,7 s)
+    // l'autre - suivis tels quels, ils secouaient l'avion. Le filtre (τ ≈ 0,7 s)
     // gomme ces tressautements sans rater les vraies crêtes, bien plus larges.
     const rawY = Math.max(g0, g1, g2) + (onRun ? DROP_ALT : CRUISE_ALT);
     this._targetY += (rawY - this._targetY) * Math.min(1, dt * 1.5);

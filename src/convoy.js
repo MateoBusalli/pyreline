@@ -119,7 +119,7 @@ export class Convoy {
     t.fireTarget = null;
   }
 
-  // A/E + X : bascule le renfort en pompier autonome — il éteint de lui-même
+  // A/E + X : bascule le renfort en pompier autonome - il éteint de lui-même
   // les cellules en feu proches du joueur, et reprend la file sinon
   toggleAuto(i) {
     const t = this.trucks[i];
@@ -184,7 +184,7 @@ export class Convoy {
       if (input) {
         // rien : la mise en station est déjà pilotée par le cerveau pompier
       } else if (t.aiMode === 'goto') {
-        // En mission de placement : AUCUN anti-carambolage — les camions se
+        // En mission de placement : AUCUN anti-carambolage - les camions se
         // traversent au besoin (pas de collision physique entre eux), sinon
         // ils se bloquaient mutuellement en essayant de se croiser
         input = seekInput(t, t.aiGoto, 0, true);
@@ -204,7 +204,7 @@ export class Convoy {
         const dhL = wrapAngle(Math.atan2(this._look.x - t.pos.x, this._look.z - t.pos.z) - t.heading);
         const gain = 2.2 / (1 + t.speed * 0.09);
         input.steer = Math.max(-1, Math.min(1, dhL * gain));
-        // Virage serré (lacets, chemins étroits) : on lève le pied — les
+        // Virage serré (lacets, chemins étroits) : on lève le pied - les
         // sorties de route venaient surtout de la vitesse en courbe
         if (Math.abs(input.steer) > 0.55 && t.speed > 11) {
           input.throttle = Math.min(input.throttle, 0.3);
@@ -237,7 +237,7 @@ export class Convoy {
     }
 
     // Séparation physique : un renfort ne chevauche jamais un autre camion
-    // (ni le joueur) — poussée douce hors du gabarit. Exception : renfort en
+    // (ni le joueur) - poussée douce hors du gabarit. Exception : renfort en
     // déplacement commandé, qui a le droit de traverser pour passer.
     const MIN_SEP = 7;
     for (let i = 0; i < this.trucks.length; i++) {

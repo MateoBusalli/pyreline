@@ -71,7 +71,7 @@ export class LightningSystem {
 }
 
 // --- Zone peinte de l'hélico : UN SEUL ruban translucide continu qui suit le
-// coup de pinceau et épouse le terrain, avec bouts arrondis — fini
+// coup de pinceau et épouse le terrain, avec bouts arrondis - fini
 // l'empilement de disques qui fonçait aux recouvrements. La trace reste
 // affichée pendant la mission puis s'efface. ---
 const MAX_PAINT = 40;

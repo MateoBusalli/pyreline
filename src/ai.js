@@ -1,7 +1,7 @@
 // Conduite IA partagée : rejoindre un point sans paniquer (seekInput), éviter
 // les obstacles durs (avoidObstacles) et le « cerveau pompier » (firefightStep)
 // utilisé par les renforts du convoi en mode autonome ET par les unités de la
-// brigade — choix de cible sur le front de feu, mise en station, arrosage.
+// brigade - choix de cible sur le front de feu, mise en station, arrosage.
 
 export function wrapAngle(a) {
   a = ((a + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -42,7 +42,7 @@ export function seekInput(me, target, ff, arrive) {
     steer = 0;
   } else {
     // Anticipation : gaz calés sur la vitesse du leader, l'écart ne sert
-    // qu'à corriger — combiné au surplus moteur, ils tiennent le plein gaz
+    // qu'à corriger - combiné au surplus moteur, ils tiennent le plein gaz
     throttle = Math.min(1, ff * 0.028 + 0.15 + dist * (arrive ? 0.08 : 0.12));
     if (arrive && dist < 14 && me.speed > dist * 0.9) throttle = -0.4; // approche freinée
   }
@@ -50,7 +50,7 @@ export function seekInput(me, target, ff, arrive) {
   return { throttle, steer, handbrake: false };
 }
 
-// Évitement d'obstacles : regarde les colliders (les arbres — les petits
+// Évitement d'obstacles : regarde les colliders (les arbres - les petits
 // props ne collisionnent plus du tout) dans un cône devant le camion, pousse
 // le braquage du côté libre et freine si l'impact est imminent.
 export function avoidObstacles(t, terrain, input) {
@@ -78,7 +78,7 @@ const STAND = { x: 0, z: 0 }; // point de station réutilisé (zéro alloc)
 
 // Cerveau pompier : choisit une cellule en feu (réservée via cell.claim pour
 // que deux camions n'arrosent pas la même), se met en station à ~18 m et ouvre
-// la lance via aiWater/aiHasWater/aiLance — la visée balistique est faite par
+// la lance via aiWater/aiHasWater/aiLance - la visée balistique est faite par
 // l'appelant. anchor/anchorR bornent la zone d'intervention (escorte qui reste
 // près du joueur) ; null = tout le front. Renvoie l'input de conduite, ou null
 // si plus rien à éteindre dans le périmètre.

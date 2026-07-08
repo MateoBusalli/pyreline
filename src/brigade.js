@@ -5,7 +5,7 @@ import { roadCenterX } from './terrain.js';
 import { firefightStep, avoidObstacles, seekInput } from './ai.js';
 
 // Renfort global (touche B) : d'autres camions de pompiers, entièrement
-// autonomes — chacun choisit une cellule du front (réservation via cell.claim,
+// autonomes - chacun choisit une cellule du front (réservation via cell.claim,
 // partagée avec les escortes en mode auto), se met en station et arrose
 // jusqu'à extinction. Effectif réglable dans les paramètres (max 15). Si la
 // route passe près du feu, ils ARRIVENT PAR LA ROUTE depuis le brouillard, en
@@ -17,7 +17,7 @@ export const BRIGADE_MAX = 15;
 export class Brigade {
   constructor(scene) {
     this.scene = scene;
-    this.trucks = [];       // pool (réutilisé) — seuls les n premiers servent
+    this.trucks = [];       // pool (réutilisé) - seuls les n premiers servent
     this.n = 0;             // effectif actif
     this.desiredCount = 6;  // réglé par le menu Paramètres
     this.active = false;
@@ -162,7 +162,7 @@ export class Brigade {
       avoidObstacles(t, terrain, input);
       t.update(dt, input, terrain);
 
-      // Lance : visée balistique, tir une fois pointée (puis maintenu — le jet
+      // Lance : visée balistique, tir une fois pointée (puis maintenu - le jet
       // ne s'interrompt pas pendant les balayages entre deux cellules)
       if (t.aiHasWater) {
         t.cannon.base.getWorldPosition(this._base);

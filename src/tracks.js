@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { heightAt, roadDist, TRAIL_HALF } from './terrain.js';
 
 // Traces de pneus : chaque roue dépose des tampons (quads) qui suivent sa
-// trajectoire réelle au sol. Ring buffer partagé entre tous les véhicules —
+// trajectoire réelle au sol. Ring buffer partagé entre tous les véhicules -
 // les plus vieilles traces s'effacent en fondu puis sont recyclées.
 // L'alpha monte avec la glisse latérale : un drift marque plus fort qu'un
 // roulage tranquille.
