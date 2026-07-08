@@ -170,6 +170,11 @@ export class Convoy {
     for (const t of this.trucks) t.setBeacons(on);
   }
 
+  // Phares synchronises sur le camion de tete (touche L)
+  setLights(on) {
+    for (const t of this.pool) t.lightsOn = on;
+  }
+
   forEach(cb) {
     if (this.active) for (const t of this.trucks) cb(t);
   }

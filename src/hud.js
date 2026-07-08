@@ -376,6 +376,7 @@ export class Hud {
     ];
     if (s.aiming) r.push(['Clic G', 'arroser']);
     r.push(['G', 'gyrophares']);
+    r.push(['L', 'phares']);
     r.push(['C', s.convoyActive ? 'renvoyer les renforts' : 'appeler les renforts']);
     if (s.convoyActive && s.escortHeld) {
       r.push(

@@ -22,8 +22,28 @@ const haloTex = (() => {
   const tex = new THREE.CanvasTexture(c);
   return tex;
 })();
-const haloGeo = new THREE.PlaneGeometry(15, 15);
-haloGeo.rotateX(-Math.PI / 2);
+// Grille 3x3 par camion, plaquee sur le relief a chaque frame : un quad plat
+// coupait dans les bosses du terrain (halo en morceaux)
+function makeHaloGeo() {
+  const g = new THREE.BufferGeometry();
+  const pos = new Float32Array(9 * 3);
+  const uv = new Float32Array(9 * 2);
+  const nor = new Float32Array(9 * 3);
+  let k = 0;
+  for (let b = 0; b < 3; b++) {
+    for (let a = 0; a < 3; a++) {
+      uv[k * 2] = a / 2;
+      uv[k * 2 + 1] = b / 2;
+      nor[k * 3 + 1] = 1;
+      k++;
+    }
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setIndex([0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8]);
+  return g;
+}
 
 // Physique arcade : vitesse 2D avant/latéral, braquage modèle bicyclette.
 const ACCEL = 22;
@@ -72,8 +92,11 @@ function buildTruckMesh() {
   const yellow = M('#f4c40e', { roughness: 0.5 });
   const amber = M('#ffe08a', { emissive: '#ffcf5a', emissiveIntensity: 0.8 });
   const lens = M('#fff6d9', { emissive: '#fff0c0', emissiveIntensity: 0.55 });
-  const redLens = M('#e23b2f', { emissive: '#c41f14', emissiveIntensity: 0.7 });
+  const redLens = M('#e23b2f', { emissive: '#c41f14', emissiveIntensity: 0.35 });
   const whiteLens = M('#f2f5f7', { emissive: '#dfe7ec', emissiveIntensity: 0.4 });
+  // Feux de recul : matériau SÉPARÉ des manomètres/optiques statiques, sinon
+  // passer la marche arrière allumait aussi les cadrans de la pompe
+  const revLens = M('#f2f5f7', { emissive: '#dfe7ec', emissiveIntensity: 0.35 });
 
   const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
   const rbox = (w, h, d, r = 0.06) => new RoundedBoxGeometry(w, h, d, 2, r);
@@ -338,7 +361,7 @@ function buildTruckMesh() {
     add(rbox(0.24, 0.7, 0.1, 0.03), black, sx * 1.02, 1.5, -3.17);
     add(box(0.17, 0.17, 0.05), redLens, sx * 1.02, 1.72, -3.23, null, false);
     add(box(0.17, 0.17, 0.05), amber, sx * 1.02, 1.5, -3.23, null, false);
-    add(box(0.17, 0.17, 0.05), whiteLens, sx * 1.02, 1.28, -3.23, null, false);
+    add(box(0.17, 0.17, 0.05), revLens, sx * 1.02, 1.28, -3.23, null, false);
     // Poignée de montoir : entièrement sur la face arrière du sommet blanc,
     // les deux pattes traversent jusqu'à la paroi
     add(cylY(0.025, 0.42, 8), steel, sx * 0.95, 2.5, -3.15, null, false);
@@ -562,7 +585,7 @@ function buildTruckMesh() {
     wheels.push({ pivot, spin, lx: x, lz: z });
   }
 
-  return { car: truck, wheels, beacons, cannon, lamps: { lens, redLens, whiteLens } };
+  return { car: truck, wheels, beacons, cannon, lamps: { lens, redLens, revLens } };
 }
 
 export class Car {
@@ -584,14 +607,18 @@ export class Car {
     this._spot.visible = false;
     car.add(this._spot, this._spot.target);
 
-    // Halo bleu des gyros au sol (quad plaque sur le terrain, additif)
-    this.halo = new THREE.Mesh(haloGeo, new THREE.MeshBasicMaterial({
+    // Halo bleu des gyros au sol (grille plaquee sur le terrain, additif)
+    this.halo = new THREE.Mesh(makeHaloGeo(), new THREE.MeshBasicMaterial({
       map: haloTex, color: '#4d8dff', transparent: true, opacity: 0,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     this.halo.renderOrder = 1;
+    this.halo.frustumCulled = false;
     this.halo.visible = false;
     scene.add(this.halo);
+
+    // Phares (touche L pour le joueur ; forces la nuit)
+    this.lightsOn = false;
     this.cannonYaw = 0;         // angles lissés de la lance
     this.cannonElev = 0.53;
     this.topSpeedMul = 1;       // >1 pour les renforts IA (rattrapage du convoi)
@@ -844,23 +871,34 @@ export class Car {
     }
 
     // --- Feux fonctionnels ---
-    // Stop : freinage en roulant, ou frein a main lance. Recul : marche
-    // arriere. Phares : position de jour discrete, pleins feux la nuit.
+    // Phares (L, ou forces la nuit) : avant pleins feux + arriere en position.
+    // Stop : freinage en roulant ou frein a main lance, PAR-DESSUS le reste.
+    // Recul : marche arriere.
+    const lightsOn = this.lightsOn || NIGHT;
     const braking = (input.throttle < 0 && vF > 0.5) || (input.handbrake && Math.abs(vF) > 1);
-    this.lamps.redLens.emissiveIntensity = braking ? 3.2 : (NIGHT ? 1.5 : 0.7);
-    this.lamps.whiteLens.emissiveIntensity = vF < -0.3 ? 2.6 : 0.4;
-    this.lamps.lens.emissiveIntensity = NIGHT ? 3.4 : 0.55;
+    this.lamps.redLens.emissiveIntensity = braking ? 5.0 : (lightsOn ? 1.7 : 0.35);
+    this.lamps.revLens.emissiveIntensity = vF < -0.3 ? 3.0 : 0.35;
+    this.lamps.lens.emissiveIntensity = lightsOn ? 3.4 : 0.55;
     // Projecteur avant : fondu doux a l'allumage, unite du joueur seulement
-    const wantSpot = NIGHT && this.spotEnabled ? 65 : 0;
+    const wantSpot = lightsOn && this.spotEnabled ? 65 : 0;
     this._spot.intensity += (wantSpot - this._spot.intensity) * Math.min(1, dt * 5);
     this._spot.visible = this._spot.intensity > 0.5;
-    // Halo bleu des gyros au sol, pulse au rythme du double-flash
+    // Halo bleu des gyros, plaque sur le relief, pulse au rythme du double-flash
     if (this.beaconsOn) {
       const p = (this._time * 2.1) % 1;
       const dbl = (q) => (q < 0.21 || (q >= 0.27 && q < 0.5)) ? 1 : 0;
       const f = Math.max(dbl(p), dbl((p + 0.5) % 1));
       this.halo.visible = true;
-      this.halo.position.set(this.pos.x, heightAt(this.pos.x, this.pos.z) + 0.15, this.pos.z);
+      const hp = this.halo.geometry.attributes.position;
+      let k = 0;
+      for (let b = -1; b <= 1; b++) {
+        for (let a = -1; a <= 1; a++) {
+          const hx = this.pos.x + a * 7.5;
+          const hz = this.pos.z + b * 7.5;
+          hp.setXYZ(k++, hx, heightAt(hx, hz) + 0.25, hz);
+        }
+      }
+      hp.needsUpdate = true;
       this.halo.material.opacity = (0.04 + f * 0.14) * (NIGHT ? 2.4 : 1);
     } else if (this.halo.visible) {
       this.halo.visible = false;

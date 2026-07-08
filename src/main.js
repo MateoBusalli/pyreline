@@ -305,6 +305,10 @@ window.addEventListener('keydown', (e) => {
     car.toggleBeacons();
     convoy.setBeacons(car.beaconsOn); // gyros synchronisés sur le leader
   }
+  if (e.code === 'KeyL' && !e.repeat) {
+    car.lightsOn = !car.lightsOn; // phares avant + feux de position arrière
+    convoy.setLights(car.lightsOn);
+  }
   if (e.code === 'KeyC' && !e.repeat) {
     convoy.toggle(car); // appeler/renvoyer les renforts
     hud.radioMessage(convoy.active ? 'Renfort demandé, on arrive' : 'Bien reçu, retour à la base');
