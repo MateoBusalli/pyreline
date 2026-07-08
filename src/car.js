@@ -480,16 +480,18 @@ function buildTruckMesh() {
     bodyG.add(L);
     beacons.lights.push(L);
   }
-  // - un CONE balayant, enfant du rotor arriere : il tourne avec le miroir et
-  //   peint au sol un faisceau qui PART du camion et s'etire vers l'exterieur,
-  //   comme la nappe d'un vrai gyrophare rotatif (pas une tache detachee)
-  {
+  // - un CONE balayant par gyro rotatif, enfant de son rotor : chaque faisceau
+  //   part de sa lentille, vise le sol en oblique et tourne avec le miroir -
+  //   la nappe s'etire du camion vers l'exterieur, pas de tache detachee
+  beacons.sweeps = [];
+  for (const rotor of beacons.rotors) {
     const sweep = new THREE.SpotLight('#4d8dff', 0, 22, 0.5, 0.85, 1.2);
-    sweep.position.set(0, 0.1, 0.2);          // depart : la lentille du gyro
-    sweep.target.position.set(0, -3.2, 9);    // vise le sol en oblique
-    beacons.rotors[0].add(sweep, sweep.target);
-    beacons.sweep = sweep;
+    sweep.position.set(0, 0.1, 0.2);
+    sweep.target.position.set(0, -3.2, 9);
+    rotor.add(sweep, sweep.target);
+    beacons.sweeps.push(sweep);
   }
+  beacons.rotors[1].rotation.y = Math.PI; // les deux faisceaux en opposition
 
   // ===== GARDE-BOUE : arc lisse noir, voûte jointive avec les parois du puits =====
   const archGeo = box(0.52, 0.1, 0.36);
@@ -836,12 +838,19 @@ export class Car {
         this.beacons.lights[0].intensity = boost * (dbl(phase) ? 1.2 : 0.06);
         this.beacons.lights[1].intensity = boost * (dbl((phase + 0.5) % 1) ? 1.2 : 0.06);
       }
-      if (this.beacons.sweep) {
-        this.beacons.sweep.intensity = NIGHT ? 30 : 10;
+      // Cones balayants seulement de nuit/crepuscule : de jour ils sont noyes
+      // par le soleil mais couteraient quand meme leur part de shading -
+      // visible=false les retire completement du rendu
+      for (const s of this.beacons.sweeps) {
+        s.visible = NIGHT;
+        s.intensity = NIGHT ? 30 : 0;
       }
     } else {
       for (const L of this.beacons.lights) L.intensity = 0;
-      if (this.beacons.sweep) this.beacons.sweep.intensity = 0;
+      for (const s of this.beacons.sweeps) {
+        s.visible = false;
+        s.intensity = 0;
+      }
     }
 
     // --- Feux fonctionnels ---

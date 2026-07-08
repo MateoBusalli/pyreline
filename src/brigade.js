@@ -33,10 +33,11 @@ export class Brigade {
     // Pas de PointLights sur la brigade : les gyros restent émissifs
     for (const L of t.beacons.lights) L.removeFromParent();
     t.beacons.lights.length = 0;
-    if (t.beacons.sweep) {
-      t.beacons.sweep.removeFromParent();
-      t.beacons.sweep = null;
+    for (const s of t.beacons.sweeps) {
+      s.target.removeFromParent();
+      s.removeFromParent();
     }
+    t.beacons.sweeps.length = 0;
     t.aiWater = new THREE.Vector3();
     t.aiHasWater = false;
     t.aiLance = false;
