@@ -157,7 +157,9 @@ composer.addPass(new RenderPass(scene, camera));
 // ornières → ancre les objets au sol, donne du volume (touche Tiny Glade).
 const gtao = new GTAOPass(scene, camera, rtSize.x, rtSize.y);
 gtao.output = GTAOPass.OUTPUT.Default;
-gtao.updateGtaoMaterial({ radius: 0.4, distanceExponent: 1.0, thickness: 1.0, scale: 1.0, samples: 16 });
+// Rayon élargi : l'ombrage de contact englobe le pied des arbres, les rochers
+// et les camions — les objets s'ancrent au sol au lieu de flotter dessus
+gtao.updateGtaoMaterial({ radius: 1.0, distanceExponent: 1.0, thickness: 1.0, scale: 1.0, samples: 16 });
 composer.addPass(gtao);
 
 const bloom = new UnrealBloomPass(
@@ -176,6 +178,7 @@ const gradeShader = {
     contrast: { value: 1.0 },
     sharpen: { value: 0.35 },
     vignette: { value: 0.16 },
+    time: { value: 0 },
     warm: { value: new THREE.Color('#fff6ea') },
     cool: { value: new THREE.Color('#eef3ff') },
   },
@@ -189,7 +192,7 @@ const gradeShader = {
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 texel;
-    uniform float saturation, contrast, sharpen, vignette;
+    uniform float saturation, contrast, sharpen, vignette, time;
     uniform vec3 warm, cool;
     varying vec2 vUv;
     void main() {
@@ -207,6 +210,10 @@ const gradeShader = {
       c *= mix(cool, warm, smoothstep(0.15, 0.85, l));   // split-tone : ombres froides, lumières chaudes
       float d = distance(vUv, vec2(0.5));
       c *= mix(1.0, smoothstep(0.95, 0.25, d), vignette);
+      // Grain de pellicule discret : casse le banding des dégradés (ciel,
+      // brume, champs) et donne le côté « imprimé » — anti-rendu-de-synthèse
+      float fg = fract(sin(dot(vUv * 917.31 + fract(time * 0.37) * 41.7, vec2(12.9898, 78.233))) * 43758.5453);
+      c += (fg - 0.5) * 0.018;
       gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
     }
   `,
@@ -1064,23 +1071,31 @@ function updateHUD(dt) {
 const AMBIANCES = {
   jour: { // journée Firewatch : ciel pâle lavé de chaud, brume crème
     skyTop: '#9fbcd0', skyBottom: '#eee8d2', fog: '#e9e2ca',
-    sun: '#ffe3ae', sunI: 2.0, hemiSky: '#e6ead6', hemiGround: '#98a55e', hemiI: 1.6,
+    sun: '#ffe3ae', sunI: 2.5, hemiSky: '#e6ead6', hemiGround: '#98a55e', hemiI: 1.15,
+    sunOff: [90, 85, 40],
     warm: '#fff0d8', cool: '#e6ebdf', sat: 1.15, bloom: 0.4,
   },
   doree: { // fin d'après-midi : lumière rasante ambrée, brume dorée
     skyTop: '#7ea6c9', skyBottom: '#ffd9a0', fog: '#f2c88f',
-    sun: '#ffc26b', sunI: 2.3, hemiSky: '#ffd9b0', hemiGround: '#8f7a4a', hemiI: 1.5,
+    sun: '#ffc26b', sunI: 2.6, hemiSky: '#ffd9b0', hemiGround: '#8f7a4a', hemiI: 1.0,
+    sunOff: [115, 50, 28],
     warm: '#ffe3c0', cool: '#d8e0f0', sat: 1.25, bloom: 0.5,
   },
   crepuscule: { // soleil couchant : ciel orange-rouge, silhouettes sombres
     skyTop: '#8a4a5e', skyBottom: '#ff8a4a', fog: '#e5734d',
-    sun: '#ff7a3a', sunI: 1.8, hemiSky: '#ff9a6a', hemiGround: '#5a3a3a', hemiI: 1.2,
+    sun: '#ff7a3a', sunI: 2.2, hemiSky: '#ff9a6a', hemiGround: '#5a3a3a', hemiI: 0.85,
+    sunOff: [125, 34, 22],
     warm: '#ffd0a0', cool: '#b08ab0', sat: 1.35, bloom: 0.6,
   },
 };
 
+// Position du soleil relative au camion : plus il est bas (Y faible), plus
+// les ombres s'allongent et structurent l'image — réglé par l'ambiance
+const sunOff = new THREE.Vector3(90, 85, 40);
+
 function applyAmbiance(name) {
   const a = AMBIANCES[name] || AMBIANCES.jour;
+  sunOff.set(a.sunOff[0], a.sunOff[1], a.sunOff[2]);
   sky.material.uniforms.top.value.set(a.skyTop);
   sky.material.uniforms.bottom.value.set(a.skyBottom);
   horizonColor.set(a.skyBottom);
@@ -1180,10 +1195,11 @@ function loop() {
     updateHUD(dt);
 
     // Le soleil et le ciel suivent la voiture pour des ombres toujours nettes
-    sun.position.set(car.pos.x + 70, car.pos.y + 120, car.pos.z + 45);
+    sun.position.set(car.pos.x + sunOff.x, car.pos.y + sunOff.y, car.pos.z + sunOff.z);
     sun.target.position.copy(car.pos);
     sky.position.copy(camera.position);
     updateClouds(car.pos.x, car.pos.z);
+    gradePass.uniforms.time.value = worldTime;
   }
 
   composer.render();

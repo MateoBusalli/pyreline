@@ -312,10 +312,11 @@ const CROP_COLORS = ['#d3bd60', '#a8c85e', '#6fae4b', '#9c7a4e', '#c9d06a']
 function fieldColor(wx, wz, target) {
   const q = fieldPatch(wx, wz);
   target.copy(CROP_COLORS[q]);
-  // Rangs de semis/labour, orientés différemment selon la culture
+  // Rangs de semis/labour, orientés différemment selon la culture — bien
+  // marqués sur le labour nu (sinon la parcelle est une nappe unie)
   const a = q * 0.9 + 0.35;
   const row = Math.sin((wx * Math.cos(a) + wz * Math.sin(a)) * 0.8);
-  target.offsetHSL(0, 0, row * 0.022);
+  target.offsetHSL(0, 0, row * (q === 3 ? 0.055 : 0.028));
   return target;
 }
 
@@ -472,6 +473,48 @@ const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShad
 // un sillon doux et continu qui suit la route.
 const trailMat = new THREE.MeshStandardMaterial({ vertexColors: true });
 
+// --- Grain de matière : LE remède au rendu « plastique ». Un bruit tuilable
+// échantillonné en espace monde à deux échelles — granulation fine (~6 m de
+// tuile) + taches larges (~75 m) — module la couleur du sol. Aucune grande
+// surface ne reste parfaitement unie, comme sur une affiche sérigraphiée. ---
+function makeGrainTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(256, 256);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 128 + (Math.random() - 0.5) * 110;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+    img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
+  return tex;
+}
+const grainTex = makeGrainTexture();
+
+function addGroundGrain(mat) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGrain = { value: grainTex };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWxz;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vWxz = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uGrain;\nvarying vec2 vWxz;')
+      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+  float g1 = texture2D(uGrain, vWxz * 0.16).r;   // granulation fine
+  float g2 = texture2D(uGrain, vWxz * 0.013).r;  // taches larges (magnifiées = douces)
+  diffuseColor.rgb *= 0.96 + (g1 - 0.5) * 0.10 + (g2 - 0.5) * 0.14;`);
+  };
+}
+addGroundGrain(terrainMat);
+addGroundGrain(trailMat);
+
 const PINE_COLORS = ['#3a7350', '#49824a', '#2f6247', '#578b46', '#3f7053'].map((c) => new THREE.Color(c));
 const BLOB_COLORS = ['#6aa64f', '#82b558', '#98bf63', '#5f9a52'].map((c) => new THREE.Color(c));
 const BUSH_COLORS = ['#5c9448', '#71a550', '#4d854b'].map((c) => new THREE.Color(c));
@@ -480,6 +523,14 @@ const STRAW_COLORS = ['#dcbd72', '#cfa95c', '#e3c987'].map((c) => new THREE.Colo
 const OAT_COLORS = ['#c4ca6c', '#b8c161', '#cdd37a'].map((c) => new THREE.Color(c));
 const SPROUT_COLORS = ['#7cbf4e', '#8fca5a', '#6cb047'].map((c) => new THREE.Color(c));
 const DEADWOOD_COLORS = ['#8a7a5f', '#7b6a52', '#96856a'].map((c) => new THREE.Color(c));
+
+// Teinte par instance : chaque arbre dévie un peu de sa couleur de palette —
+// casse la répétition des 4-5 teintes quand une forêt entière est à l'écran
+function vary(rng, base) {
+  const c = base.clone();
+  c.offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.12, (rng() - 0.5) * 0.07);
+  return c;
+}
 
 // --- Piste de terre : ruban détaillé qui épouse le relief creusé ---
 const cDirt = new THREE.Color('#b8925c'); // terre claire : la piste tranche sur le vert
@@ -808,14 +859,14 @@ function buildChunk(cx, cz) {
         dummy.scale.setScalar(s);
         dummy.updateMatrix();
         trunks.push({ m: dummy.matrix.clone() });
-        pines.push({ m: dummy.matrix.clone(), c: PINE_COLORS[Math.floor(rng() * PINE_COLORS.length)] });
+        pines.push({ m: dummy.matrix.clone(), c: vary(rng, PINE_COLORS[Math.floor(rng() * PINE_COLORS.length)]) });
         colliders.push({ x: wx, z: wz, r: 0.5 * s });
       } else {
         const s = 0.7 + rng() * 1.0;
         dummy.scale.set(s, s * (0.85 + rng() * 0.4), s);
         dummy.updateMatrix();
         trunks.push({ m: dummy.matrix.clone() });
-        blobs.push({ m: dummy.matrix.clone(), c: BLOB_COLORS[Math.floor(rng() * BLOB_COLORS.length)] });
+        blobs.push({ m: dummy.matrix.clone(), c: vary(rng, BLOB_COLORS[Math.floor(rng() * BLOB_COLORS.length)]) });
         colliders.push({ x: wx, z: wz, r: 0.4 * s });
       }
       continue;
@@ -893,7 +944,7 @@ function buildChunk(cx, cz) {
               dummy.scale.set(s, s * (0.9 + rng() * 0.3), s);
               dummy.updateMatrix();
               trunks.push({ m: dummy.matrix.clone() });
-              blobs.push({ m: dummy.matrix.clone(), c: BLOB_COLORS[Math.floor(rng() * BLOB_COLORS.length)] });
+              blobs.push({ m: dummy.matrix.clone(), c: vary(rng, BLOB_COLORS[Math.floor(rng() * BLOB_COLORS.length)]) });
               colliders.push({ x: wx, z: wz, r: 0.4 * s });
             } else {
               dummy.position.set(wx + (rng() - 0.5) * 0.5, h - 0.12, wz + (rng() - 0.5) * 0.5);
