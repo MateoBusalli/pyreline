@@ -140,7 +140,9 @@ export class FireSystem {
     };
     this.wetMesh = new THREE.Mesh(wetGeo, wetMat);
     this.wetMesh.frustumCulled = false;
-    this.wetMesh.renderOrder = 1;
+    // AVANT la mousse (renderOrder 1) : le multiplicatif ne doit assombrir
+    // que le sol, jamais l'ecume blanche dessinee par-dessus
+    this.wetMesh.renderOrder = 0.5;
     scene.add(this.wetMesh);
     this._wetDirty = false;
 
