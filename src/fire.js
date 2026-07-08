@@ -19,6 +19,7 @@ const TICK = 0.3;             // cadence de simulation (s)
 const BASE_SPREAD = 0.28;     // chaleur/s poussée à un voisin plein combustible
 const DRY_TIME = 40;          // séchage complet d'une cellule trempée (s)
 const MAX_ACTIVE = 320;       // garde-fou : au-delà, le front marque une pause
+const FAR_EXTINGUISH = 2000;  // feu abandonné : tout le front à + de 2 km → extinction
 const MAX_FLAMES = 900;
 const MAX_SMOKE = 700;
 const MAX_WET = 500;
@@ -344,6 +345,22 @@ export class FireSystem {
       this.info.cz = sz / this.active.size;
       this.info.dx = this.info.cx - playerPos.x;
       this.info.dz = this.info.cz - playerPos.z;
+    }
+
+    // Incendie abandonné : quand TOUT le front est à plus de FAR_EXTINGUISH
+    // du joueur (distance à la cellule la plus proche), on éteint en silence —
+    // aucune raison de simuler, d'émettre flammes et fumée et de carboniser
+    // des chunks pour un feu hors de vue et hors d'atteinte.
+    if (this.info.burning > 0 && this.info.dist > FAR_EXTINGUISH) {
+      for (const c of this.active) {
+        c.st = 2;
+        if (c.flames) {
+          for (const f of c.flames) f.dead = true;
+          c.flames = null;
+        }
+      }
+      this.active.clear();
+      this.info.burning = 0;
     }
   }
 
