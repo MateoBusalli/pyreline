@@ -337,7 +337,7 @@ window.addEventListener('keydown', (e) => {
       dragging = false;
       cmdPanX = 0;
       cmdPanZ = 0;
-      cmdAlt = 215;
+      cmdAlt = CMD_ALT_MIN; // zoom à 100 % par défaut (vue au plus près)
       cmdTool = 1;
     }
   }
