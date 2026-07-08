@@ -108,19 +108,40 @@ export class FireSystem {
     this.svy = new Float32Array(MAX_SMOKE);
     this.scursor = 0;
 
-    // --- Patchs humides : disques sombres qui rétrécissent en séchant ---
-    const wetGeo = new THREE.CircleGeometry(1, 12);
-    wetGeo.rotateX(-Math.PI / 2);
-    this.wetMesh = new THREE.InstancedMesh(
-      wetGeo,
-      new THREE.MeshBasicMaterial({ color: '#3e4c40', transparent: true, opacity: 0.4, depthWrite: false }),
-      MAX_WET
-    );
-    this.wetMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // --- Zones humides : décalque MULTIPLICATIF qui épouse le terrain.
+    // Chaque cellule humide = grille 3×3 collée au relief ; l'intensité se
+    // fond bilinéairement entre cellules voisines → une nappe continue, pas
+    // des disques. Le blending multiplicatif assombrit/refroidit le sol réel
+    // (terre, herbe ou brûlé) : ça lit « sol mouillé », pas « rond posé ». ---
+    const wetGeo = new THREE.BufferGeometry();
+    this._wetPos = new Float32Array(MAX_WET * 9 * 3);
+    this._wetA = new Float32Array(MAX_WET * 9);
+    this._wetIdx = new Uint16Array(MAX_WET * 24);
+    const wetNorm = new Float32Array(MAX_WET * 9 * 3);
+    for (let i = 1; i < wetNorm.length; i += 3) wetNorm[i] = 1; // requis par la passe d'AO
+    wetGeo.setAttribute('position', new THREE.BufferAttribute(this._wetPos, 3).setUsage(THREE.DynamicDrawUsage));
+    wetGeo.setAttribute('aWet', new THREE.BufferAttribute(this._wetA, 1).setUsage(THREE.DynamicDrawUsage));
+    wetGeo.setAttribute('normal', new THREE.BufferAttribute(wetNorm, 3));
+    wetGeo.setIndex(new THREE.BufferAttribute(this._wetIdx, 1).setUsage(THREE.DynamicDrawUsage));
+    wetGeo.setDrawRange(0, 0);
+    const wetMat = new THREE.MeshBasicMaterial({
+      color: '#87989e', transparent: true, depthWrite: false,
+      blending: THREE.MultiplyBlending,
+    });
+    wetMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float aWet;\nvarying float vWet;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vWet = aWet;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vWet;')
+        // multiplie par blanc (aucun effet) quand sec, par la teinte quand trempé
+        .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb = mix(vec3(1.0), diffuseColor.rgb, vWet);');
+    };
+    this.wetMesh = new THREE.Mesh(wetGeo, wetMat);
     this.wetMesh.frustumCulled = false;
     this.wetMesh.renderOrder = 1;
-    this.wetMesh.count = 0;
     scene.add(this.wetMesh);
+    this._wetDirty = false;
 
     this._dummy = new THREE.Object3D();
     this._smokeTint = new THREE.Color();
@@ -177,6 +198,7 @@ export class FireSystem {
     c.life = (6 + c.fuel * 14) * (0.8 + Math.random() * 0.4);
     this.active.add(c);
     this.wetCells.delete(c);
+    this._wetDirty = true;
     // Le sol noircit dès l'embrasement : le front laisse sa trace derrière lui
     this.terrain.scorch(c.x, c.z, CELL * 0.8);
     if (this.flames.length < MAX_FLAMES - 3) {
@@ -233,6 +255,7 @@ export class FireSystem {
           c.wet = 0.8;        // …et trempée
         } else if (c.st === 0 && c.wet > 0) {
           this.wetCells.add(c);
+          this._wetDirty = true;
         }
       }
     }
@@ -240,6 +263,7 @@ export class FireSystem {
 
   _step() {
     // Séchage passif des cellules humides
+    if (this.wetCells.size > 0) this._wetDirty = true;
     for (const c of this.wetCells) {
       c.wet -= TICK / DRY_TIME;
       if (c.wet <= 0) { c.wet = 0; this.wetCells.delete(c); }
@@ -460,19 +484,61 @@ export class FireSystem {
     if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
   }
 
+  // Reconstruit le décalque humide — seulement quand l'état a changé (arrosage,
+  // séchage à cadence de tick, ignition), jamais à chaque frame. Les hauteurs
+  // du terrain sont mises en cache par cellule (le relief ne bouge pas).
   _updateWet() {
-    const dummy = this._dummy;
-    let j = 0;
+    if (!this._wetDirty) return;
+    this._wetDirty = false;
+    const wetOf = (i, j) => {
+      const c = this.cells.get(`${i},${j}`);
+      return c && c.st === 0 ? Math.min(1, c.wet * 1.4) : 0;
+    };
+    let vi = 0;
+    let ii = 0;
+    const H = CELL / 2;
     for (const c of this.wetCells) {
-      if (j >= MAX_WET) break;
-      const s = CELL * 0.62 * Math.min(1, 0.3 + c.wet * 0.7);
-      dummy.position.set(c.x, c.gy + 0.06, c.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(s, 1, s);
-      dummy.updateMatrix();
-      this.wetMesh.setMatrixAt(j++, dummy.matrix);
+      if (vi + 9 > MAX_WET * 9) break;
+      if (!c._wetHs) {
+        c._wetHs = new Float32Array(9);
+        for (let b = 0; b < 3; b++) {
+          for (let a = 0; a < 3; a++) {
+            c._wetHs[b * 3 + a] = heightAt(c.ix * CELL + a * H, c.iz * CELL + b * H) + 0.12;
+          }
+        }
+      }
+      const base = vi;
+      for (let b = 0; b < 3; b++) {
+        // Cellules contribuant à ce sommet (coin partagé / bord / centre)
+        const zs = b === 1 ? [c.iz] : b === 0 ? [c.iz - 1, c.iz] : [c.iz, c.iz + 1];
+        for (let a = 0; a < 3; a++) {
+          const xs = a === 1 ? [c.ix] : a === 0 ? [c.ix - 1, c.ix] : [c.ix, c.ix + 1];
+          let w = 0;
+          for (const i of xs) for (const j of zs) { const v = wetOf(i, j); if (v > w) w = v; }
+          const p3 = vi * 3;
+          this._wetPos[p3] = c.ix * CELL + a * H;
+          this._wetPos[p3 + 1] = c._wetHs[b * 3 + a];
+          this._wetPos[p3 + 2] = c.iz * CELL + b * H;
+          this._wetA[vi] = w * 0.85;
+          vi++;
+        }
+      }
+      for (let b = 0; b < 2; b++) {
+        for (let a = 0; a < 2; a++) {
+          const q = base + b * 3 + a;
+          this._wetIdx[ii++] = q;
+          this._wetIdx[ii++] = q + 3;
+          this._wetIdx[ii++] = q + 1;
+          this._wetIdx[ii++] = q + 1;
+          this._wetIdx[ii++] = q + 3;
+          this._wetIdx[ii++] = q + 4;
+        }
+      }
     }
-    this.wetMesh.count = j;
-    this.wetMesh.instanceMatrix.needsUpdate = true;
+    const geo = this.wetMesh.geometry;
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.aWet.needsUpdate = true;
+    geo.index.needsUpdate = true;
+    geo.setDrawRange(0, ii);
   }
 }
