@@ -14,6 +14,10 @@ export const settings = {
   brigadeCount: 6,      // camions du renfort global (B), max 15
   grass: true,          // afficher les brins d'herbe
   wheat: true,          // afficher les épis de blé
+  renderScale: 100,     // échelle de rendu interne (% de la fenêtre)
+  ao: true,             // occlusion ambiante (GTAO, la passe la plus chère)
+  shadowHigh: true,     // ombres 2048² (sinon 1024²)
+  msaa: true,           // anticrénelage MSAA 4× (sinon aucun)
 };
 
 // Réglages persistés en cache navigateur : rechargés au boot, écrits à chaque
@@ -73,6 +77,10 @@ export class SettingsUI {
     panel.appendChild(this._range('Rechargement hélico', 'heliCd', 5, 60, 1, (v) => `${v} s`));
     panel.appendChild(this._range('Camions du renfort global (B)', 'brigadeCount', 1, 15, 1, (v) => `${v}`));
     panel.appendChild(this._sep('Graphismes'));
+    panel.appendChild(this._range('Échelle de rendu', 'renderScale', 50, 100, 5, (v) => `${v} %`));
+    panel.appendChild(this._toggle('Occlusion ambiante', 'ao'));
+    panel.appendChild(this._toggle('Ombres nettes', 'shadowHigh'));
+    panel.appendChild(this._toggle('Anticrénelage (MSAA)', 'msaa'));
     panel.appendChild(this._toggle("Afficher l'herbe", 'grass'));
     panel.appendChild(this._toggle('Afficher le blé', 'wheat'));
 

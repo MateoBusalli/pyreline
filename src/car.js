@@ -859,10 +859,11 @@ export class Car {
     }
 
     // --- Feux fonctionnels ---
-    // Phares (L, ou forces la nuit) : avant pleins feux + arriere en position.
+    // Phares : L garde TOUJOURS la main - l'ambiance ne fait que poser le
+    // defaut (allumes a la tombee de la nuit, eteints le jour, voir main.js).
     // Stop : freinage en roulant ou frein a main lance, PAR-DESSUS le reste.
     // Recul : marche arriere.
-    const lightsOn = this.lightsOn || NIGHT;
+    const lightsOn = this.lightsOn;
     const braking = (input.throttle < 0 && vF > 0.5) || (input.handbrake && Math.abs(vF) > 1);
     // Position discrete (1.1) pour que le STOP (8.0) claque meme phares allumes
     this.lamps.redLens.emissiveIntensity = braking ? 8.0 : (lightsOn ? 1.1 : 0.35);

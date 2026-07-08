@@ -36,13 +36,22 @@ scene.fog = new THREE.Fog(horizonColor, 90, 420); // brume repoussée : les mass
 // far assez grand pour englober le dôme de ciel (rayon 800), sinon il est coupé → écran noir.
 const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 1400);
 
-window.addEventListener('resize', () => {
+// Taille de rendu = fenêtre × échelle interne (réglage Qualité). Le canvas
+// reste étiré sur toute la fenêtre en CSS : à 75 % on rend ~45 % de pixels en
+// moins (AO/bloom compris) pour une perte visuelle minime en low-poly.
+function applyRenderSize() {
+  const s = settings.renderScale / 100;
+  const w = Math.max(320, Math.round(window.innerWidth * s));
+  const h = Math.max(180, Math.round(window.innerHeight * s));
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  composer.setSize(window.innerWidth, window.innerHeight);
-  gradePass.uniforms.texel.value.set(1 / window.innerWidth, 1 / window.innerHeight);
-});
+  renderer.setSize(w, h, false);
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  composer.setSize(w, h);
+  gradePass.uniforms.texel.value.set(1 / w, 1 / h);
+}
+window.addEventListener('resize', applyRenderSize);
 
 // --- Ciel : dôme en dégradé zénith → horizon ---
 const sky = new THREE.Mesh(
@@ -1109,7 +1118,11 @@ const sunOff = new THREE.Vector3(90, 85, 40);
 function applyAmbiance(name) {
   const a = AMBIANCES[name] || AMBIANCES.jour;
   sunOff.set(a.sunOff[0], a.sunOff[1], a.sunOff[2]);
-  setNightLights(!!a.night); // phares, feux de position et halos de gyros
+  setNightLights(!!a.night); // reflets de gyros au sol (nuit/crépuscule)
+  // Défaut des phares selon l'ambiance — L reprend la main ensuite
+  car.lightsOn = !!a.night;
+  convoy.setLights(car.lightsOn);
+  brigade.setLights(car.lightsOn);
   sky.material.uniforms.top.value.set(a.skyTop);
   sky.material.uniforms.bottom.value.set(a.skyBottom);
   horizonColor.set(a.skyBottom);
@@ -1149,6 +1162,21 @@ function applySetting(key) {
       terrain.refresh();
       terrain.update(car.pos.x, car.pos.z, 100);
       break;
+    case 'renderScale': applyRenderSize(); break;
+    case 'ao': gtao.enabled = settings.ao; break;
+    case 'shadowHigh': {
+      const size = settings.shadowHigh ? 2048 : 1024;
+      sun.shadow.mapSize.set(size, size);
+      if (sun.shadow.map) {
+        sun.shadow.map.dispose();
+        sun.shadow.map = null; // réalloué à la bonne taille au prochain rendu
+      }
+      break;
+    }
+    case 'msaa':
+      composerTarget.samples = settings.msaa ? 4 : 0;
+      composerTarget.dispose(); // le framebuffer se recrée avec le bon échantillonnage
+      break;
     case 'spawnBiome': respawnBiome(settings.spawnBiome); break;
   }
 }
@@ -1170,7 +1198,7 @@ function respawnBiome(b) {
 }
 
 const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; });
-for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeCount']) applySetting(k);
+for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeCount', 'renderScale', 'ao', 'shadowHigh', 'msaa']) applySetting(k);
 
 // --- Boucle principale ---
 const clock = new THREE.Clock();

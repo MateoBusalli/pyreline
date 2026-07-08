@@ -97,7 +97,6 @@ export class Convoy {
     this.active = !this.active;
     for (const t of this.pool) {
       t.mesh.visible = this.active && this.trucks.includes(t);
-      if (!t.mesh.visible) t.halo.visible = false; // l'update ne tournera plus
     }
     if (this.active) this.reform(leader);
   }

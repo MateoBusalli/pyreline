@@ -20,6 +20,7 @@ export class Brigade {
     this.trucks = [];       // pool (réutilisé) - seuls les n premiers servent
     this.n = 0;             // effectif actif
     this.desiredCount = 6;  // réglé par le menu Paramètres
+    this.defaultLights = false; // phares par défaut (posé par l'ambiance)
     this.active = false;
     this._base = new THREE.Vector3();
     this._tip = new THREE.Vector3();
@@ -43,8 +44,15 @@ export class Brigade {
     t.aiLance = false;
     t.aiMode = 'auto';                // 'auto' | 'goto' | 'water' (ordres RTS)
     t.aiGoto = new THREE.Vector3();
+    t.lightsOn = this.defaultLights;
     this.trucks.push(t);
     return t;
+  }
+
+  // Phares par défaut selon l'ambiance (la brigade suit, pas de touche dédiée)
+  setLights(on) {
+    this.defaultLights = on;
+    for (const t of this.trucks) t.lightsOn = on;
   }
 
   toggle(fire, playerPos) {
@@ -53,7 +61,6 @@ export class Brigade {
     this.active = !this.active;
     this.trucks.forEach((t, i) => {
       t.mesh.visible = this.active && i < this.n;
-      if (!t.mesh.visible) t.halo.visible = false; // l'update ne tournera plus
     });
     if (this.active) {
       this._deploy(fire, playerPos);
