@@ -513,7 +513,25 @@ function addGroundGrain(mat) {
   };
 }
 addGroundGrain(terrainMat);
-addGroundGrain(trailMat);
+
+// La piste, elle, reçoit le grain + un FONDU D'ALPHA vers ses bords : au lieu
+// d'imiter la couleur du terrain (toujours à côté — herbe, champs, brûlé…),
+// le ruban devient transparent et laisse voir le vrai sol dessous. L'accord
+// est parfait par construction — fini l'effet « scotch posé sur le terrain ».
+trailMat.transparent = true;
+trailMat.onBeforeCompile = (shader) => {
+  shader.uniforms.uGrain = { value: grainTex };
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec2 vWxz;\nattribute float aFade;\nvarying float vFade;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vWxz = (modelMatrix * vec4(transformed, 1.0)).xz;\n  vFade = aFade;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform sampler2D uGrain;\nvarying vec2 vWxz;\nvarying float vFade;')
+    .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+  float g1 = texture2D(uGrain, vWxz * 0.16).r;
+  float g2 = texture2D(uGrain, vWxz * 0.013).r;
+  diffuseColor.rgb *= 0.96 + (g1 - 0.5) * 0.10 + (g2 - 0.5) * 0.14;
+  diffuseColor.a *= vFade;`);
+};
 
 const PINE_COLORS = ['#3a7350', '#49824a', '#2f6247', '#578b46', '#3f7053'].map((c) => new THREE.Color(c));
 const BLOB_COLORS = ['#6aa64f', '#82b558', '#98bf63', '#5f9a52'].map((c) => new THREE.Color(c));
@@ -560,15 +578,12 @@ function trailColor(off, wx, wz, target) {
   target.lerp(cMossy, Math.exp(-c * c) * 0.3 * (1 - m));
   // Grain de clarté très léger et large
   target.offsetHSL(0, 0, noise.noise2D(wx * 0.1, wz * 0.1) * 0.006);
-  // Bord net et légèrement irrégulier, avec un liseré d'herbe sèche en
-  // accotement : la piste se détache clairement du vert
+  // Léger voile de poussière sèche vers l'accotement — la transition vers le
+  // terrain est faite par le fondu d'ALPHA du ruban (voir trailMat), plus
+  // par une imitation de couleur
   const bite = noise.noise2D(wz * 0.07, 5.5) * 0.35;
-  const edge = smoothstep(TRAIL_HALF - 0.4 + bite, TRAIL_HALF + 1.8 + bite, d);
-  if (edge > 0) {
-    grassColor(wx, wz, grassTmp);
-    grassTmp.lerp(cDry, (1 - edge) * edge * 1.6); // liseré sec au milieu du fondu
-    target.lerp(grassTmp, edge);
-  }
+  const edge = smoothstep(TRAIL_HALF - 0.4 + bite, TRAIL_HALF + 2.2 + bite, d);
+  if (edge > 0) target.lerp(cDry, edge * 0.25);
   return target;
 }
 
@@ -576,10 +591,13 @@ function buildRibbon(rows) {
   const vpr = CROSS.length;
   const positions = new Float32Array(rows.length * vpr * 3);
   const colors = new Float32Array(rows.length * vpr * 3);
+  const fades = new Float32Array(rows.length * vpr);
   const indices = [];
 
   for (let i = 0; i < rows.length; i++) {
     const { z, rx } = rows[i];
+    // Bord irrégulier : le fondu d'alpha mord plus ou moins selon z
+    const bite = noise.noise2D(z * 0.07, 5.5) * 0.35;
     for (let s = 0; s < vpr; s++) {
       const x = rx + CROSS[s];
       const v = (i * vpr + s) * 3;
@@ -590,6 +608,9 @@ function buildRibbon(rows) {
       colors[v] = rowColor.r;
       colors[v + 1] = rowColor.g;
       colors[v + 2] = rowColor.b;
+      // Opaque sur la bande roulée, transparent au bord : le terrain (avec sa
+      // bande de terre, son grain, son éventuel brûlé) prend le relais
+      fades[i * vpr + s] = 1 - smoothstep(TRAIL_HALF + 0.9 + bite, RIBBON_HALF - 0.2, Math.abs(CROSS[s]));
     }
   }
   for (let i = 0; i < rows.length - 1; i++) {
@@ -603,6 +624,7 @@ function buildRibbon(rows) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aFade', new THREE.BufferAttribute(fades, 1));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
