@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX } from './terrain.js';
-import { Car } from './car.js';
+import { Car, setNightLights } from './car.js';
 import { Convoy } from './convoy.js';
 import { WaterSystem, jetElevation } from './water.js';
 import { Canadair, DropMarker } from './canadair.js';
@@ -228,6 +228,7 @@ composer.addPass(new OutputPass());
 // --- Monde ---
 const terrain = new ChunkManager(scene);
 const car = new Car(scene);
+car.spotEnabled = true; // le camion du joueur a de vrais phares la nuit
 terrain.update(car.pos.x, car.pos.z, 100); // pré-génère tout autour du spawn
 const water = new WaterSystem(scene);
 const fire = new FireSystem(scene, terrain);
@@ -1081,11 +1082,18 @@ const AMBIANCES = {
     sunOff: [115, 50, 28],
     warm: '#ffe3c0', cool: '#d8e0f0', sat: 1.25, bloom: 0.5,
   },
-  crepuscule: { // soleil couchant : ciel orange-rouge, silhouettes sombres
-    skyTop: '#8a4a5e', skyBottom: '#ff8a4a', fog: '#e5734d',
-    sun: '#ff7a3a', sunI: 2.2, hemiSky: '#ff9a6a', hemiGround: '#5a3a3a', hemiI: 0.85,
-    sunOff: [125, 34, 22],
-    warm: '#ffd0a0', cool: '#b08ab0', sat: 1.35, bloom: 0.6,
+  crepuscule: { // soleil couchant : ciel peche/pourpre, ombres violacees -
+    // le rebond au sol reste NEUTRE (brun) pour ne pas noyer la scene de rouge
+    skyTop: '#6e5a7a', skyBottom: '#ff9d5c', fog: '#d98a63',
+    sun: '#ffb060', sunI: 2.0, hemiSky: '#c98a70', hemiGround: '#4a4238', hemiI: 1.0,
+    sunOff: [125, 34, 22], night: true,
+    warm: '#ffd9b0', cool: '#8a7a9e', sat: 1.15, bloom: 0.55,
+  },
+  nuit: { // nuit de pleine lune : bleus profonds, phares et gyros font la scene
+    skyTop: '#0e1826', skyBottom: '#26314a', fog: '#20293c',
+    sun: '#a9c4e8', sunI: 0.85, hemiSky: '#2e3d58', hemiGround: '#1e2419', hemiI: 0.55,
+    sunOff: [60, 100, 30], night: true,
+    warm: '#c8d2e8', cool: '#9aa8cc', sat: 0.85, bloom: 0.6,
   },
 };
 
@@ -1096,6 +1104,7 @@ const sunOff = new THREE.Vector3(90, 85, 40);
 function applyAmbiance(name) {
   const a = AMBIANCES[name] || AMBIANCES.jour;
   sunOff.set(a.sunOff[0], a.sunOff[1], a.sunOff[2]);
+  setNightLights(!!a.night); // phares, feux de position et halos de gyros
   sky.material.uniforms.top.value.set(a.skyTop);
   sky.material.uniforms.bottom.value.set(a.skyBottom);
   horizonColor.set(a.skyBottom);

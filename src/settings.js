@@ -18,7 +18,7 @@ export const settings = {
 
 const BIOMES = [['auto', 'Aléatoire'], ['plaine', 'Plaine'], ['foret', 'Forêt'], ['montagne', 'Montagne']];
 const WINDS = [['auto', 'Auto'], ['faible', 'Faible'], ['moyen', 'Moyen'], ['fort', 'Fort']];
-const AMBIANCES = [['jour', 'Journée'], ['doree', 'Heure dorée'], ['crepuscule', 'Crépuscule']];
+const AMBIANCES = [['jour', 'Journée'], ['doree', 'Heure dorée'], ['crepuscule', 'Crépuscule'], ['nuit', 'Nuit']];
 
 export class SettingsUI {
   constructor(onChange, onPause) {

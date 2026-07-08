@@ -46,7 +46,10 @@ export class Brigade {
     this.n = Math.min(BRIGADE_MAX, Math.max(1, this.desiredCount));
     while (this.trucks.length < this.n) this._makeTruck();
     this.active = !this.active;
-    this.trucks.forEach((t, i) => { t.mesh.visible = this.active && i < this.n; });
+    this.trucks.forEach((t, i) => {
+      t.mesh.visible = this.active && i < this.n;
+      if (!t.mesh.visible) t.halo.visible = false; // l'update ne tournera plus
+    });
     if (this.active) {
       this._deploy(fire, playerPos);
     } else {

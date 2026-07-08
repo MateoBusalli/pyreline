@@ -2,6 +2,29 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { heightAt, slopeAt, roadDist, roadCenterX, TRAIL_HALF } from './terrain.js';
 
+// Mode nuit global (pose par l'ambiance) : phares allumes, feux de position
+// plus vifs, halos de gyros bien visibles au sol
+let NIGHT = false;
+export function setNightLights(v) { NIGHT = v; }
+
+// Halo de gyrophare projete au sol : disque en degrade radial, partage
+const haloTex = (() => {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.45, 'rgba(255,255,255,0.35)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+})();
+const haloGeo = new THREE.PlaneGeometry(15, 15);
+haloGeo.rotateX(-Math.PI / 2);
+
 // Physique arcade : vitesse 2D avant/latéral, braquage modèle bicyclette.
 const ACCEL = 22;
 const BRAKE = 34;
@@ -539,17 +562,36 @@ function buildTruckMesh() {
     wheels.push({ pivot, spin, lx: x, lz: z });
   }
 
-  return { car: truck, wheels, beacons, cannon };
+  return { car: truck, wheels, beacons, cannon, lamps: { lens, redLens, whiteLens } };
 }
 
 export class Car {
   constructor(scene) {
-    const { car, wheels, beacons, cannon } = buildTruckMesh();
+    const { car, wheels, beacons, cannon, lamps } = buildTruckMesh();
     this.mesh = car;
     this.wheels = wheels;
     this.beacons = beacons;
     this.beaconsOn = false;
     this.cannon = cannon;
+    this.lamps = lamps;
+
+    // Phares avant : projecteur reel (active la nuit, sur l'unite du joueur
+    // seulement - spotEnabled - pour garder le budget lumieres raisonnable)
+    this.spotEnabled = false;
+    this._spot = new THREE.SpotLight('#ffedc0', 0, 60, 0.55, 0.7, 1.0);
+    this._spot.position.set(0, 1.45, 3.4);
+    this._spot.target.position.set(0, 0, 30);
+    this._spot.visible = false;
+    car.add(this._spot, this._spot.target);
+
+    // Halo bleu des gyros au sol (quad plaque sur le terrain, additif)
+    this.halo = new THREE.Mesh(haloGeo, new THREE.MeshBasicMaterial({
+      map: haloTex, color: '#4d8dff', transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    this.halo.renderOrder = 1;
+    this.halo.visible = false;
+    scene.add(this.halo);
     this.cannonYaw = 0;         // angles lissés de la lance
     this.cannonElev = 0.53;
     this.topSpeedMul = 1;       // >1 pour les renforts IA (rattrapage du convoi)
@@ -799,6 +841,29 @@ export class Car {
       }
     } else {
       for (const L of this.beacons.lights) L.intensity = 0;
+    }
+
+    // --- Feux fonctionnels ---
+    // Stop : freinage en roulant, ou frein a main lance. Recul : marche
+    // arriere. Phares : position de jour discrete, pleins feux la nuit.
+    const braking = (input.throttle < 0 && vF > 0.5) || (input.handbrake && Math.abs(vF) > 1);
+    this.lamps.redLens.emissiveIntensity = braking ? 3.2 : (NIGHT ? 1.5 : 0.7);
+    this.lamps.whiteLens.emissiveIntensity = vF < -0.3 ? 2.6 : 0.4;
+    this.lamps.lens.emissiveIntensity = NIGHT ? 3.4 : 0.55;
+    // Projecteur avant : fondu doux a l'allumage, unite du joueur seulement
+    const wantSpot = NIGHT && this.spotEnabled ? 65 : 0;
+    this._spot.intensity += (wantSpot - this._spot.intensity) * Math.min(1, dt * 5);
+    this._spot.visible = this._spot.intensity > 0.5;
+    // Halo bleu des gyros au sol, pulse au rythme du double-flash
+    if (this.beaconsOn) {
+      const p = (this._time * 2.1) % 1;
+      const dbl = (q) => (q < 0.21 || (q >= 0.27 && q < 0.5)) ? 1 : 0;
+      const f = Math.max(dbl(p), dbl((p + 0.5) % 1));
+      this.halo.visible = true;
+      this.halo.position.set(this.pos.x, heightAt(this.pos.x, this.pos.z) + 0.15, this.pos.z);
+      this.halo.material.opacity = (0.04 + f * 0.14) * (NIGHT ? 2.4 : 1);
+    } else if (this.halo.visible) {
+      this.halo.visible = false;
     }
   }
 }

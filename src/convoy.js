@@ -77,6 +77,7 @@ export class Convoy {
   _makeTruck() {
     const t = new Car(this.scene);
     t.topSpeedMul = 1.12;
+    t.spotEnabled = true; // les escortes du joueur ont de vrais phares la nuit
     t.ghost = true; // traverse les obstacles (les évite via avoidObstacles, sans jamais se coincer)
     t.aiMode = 'follow';                 // 'follow' | 'goto'
     t.aiGoto = new THREE.Vector3();      // destination ordonnée
@@ -94,7 +95,10 @@ export class Convoy {
     while (this.pool.length < n) this._makeTruck();
     this.trucks = this.pool.slice(0, n);
     this.active = !this.active;
-    for (const t of this.pool) t.mesh.visible = this.active && this.trucks.includes(t);
+    for (const t of this.pool) {
+      t.mesh.visible = this.active && this.trucks.includes(t);
+      if (!t.mesh.visible) t.halo.visible = false; // l'update ne tournera plus
+    }
     if (this.active) this.reform(leader);
   }
 
