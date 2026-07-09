@@ -7,8 +7,8 @@ import { heightAt } from './terrain.js';
 // nappe serrée (zone plus petite que le Canadair), puis dégage. Piloté à
 // l'outil 3 du poste de commandement.
 
-const SPEED = 42;
-const DROP_SPEED = 9;    // vitesse de balayage le long du tracé peint
+const SPEED = 54;
+const DROP_SPEED = 13;   // vitesse de balayage le long du tracé peint
 const CRUISE_ALT = 55;
 const HOVER_ALT = 24;
 const APPROACH = 360;

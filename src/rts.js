@@ -76,18 +76,19 @@ export class LightningSystem {
 // affichée pendant la mission puis s'efface. ---
 const MAX_PAINT = 40;
 const BRUSH_R = 4.5;      // demi-largeur du pinceau (m)
-const MIN_GAP = 3;        // espacement minimal entre deux points peints (m)
+const MIN_GAP = 2;        // espacement minimal entre deux points peints (m) - tracé réactif
 
 export class PaintZone {
   constructor(scene) {
     this.geo = new THREE.BufferGeometry();
     this.mat = new THREE.MeshBasicMaterial({
       color: '#7fc4e8', transparent: true, opacity: 0.32,
-      depthWrite: false, side: THREE.DoubleSide,
+      depthWrite: false, depthTest: false, side: THREE.DoubleSide,
     });
     this.mesh = new THREE.Mesh(this.geo, this.mat);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 1;
+    // Toujours visible : la zone peinte se lit À TRAVERS flammes et fumée
+    this.mesh.renderOrder = 998;
     this.mesh.visible = false;
     scene.add(this.mesh);
     this.points = []; // { x, z }

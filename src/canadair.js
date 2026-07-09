@@ -209,11 +209,12 @@ export class DropMarker {
     geo.setIndex(idx);
     this.mat = new THREE.MeshBasicMaterial({
       map: makeStripeTexture(), transparent: true,
-      side: THREE.DoubleSide, depthWrite: false,
+      side: THREE.DoubleSide, depthWrite: false, depthTest: false,
     });
     this.mesh = new THREE.Mesh(geo, this.mat);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 1;
+    // Toujours visible : la ligne de largage se lit À TRAVERS flammes et fumée
+    this.mesh.renderOrder = 998;
     this.mesh.visible = false;
     scene.add(this.mesh);
   }

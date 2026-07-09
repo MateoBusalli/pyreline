@@ -413,17 +413,25 @@ baleGeo.translate(0, 0.75, 0);
 // rangs alignés sur les bandes peintes au sol, les champs poussent en 3D
 function makeWheatGeo() {
   const parts = [];
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2 + 0.7;
-    const rr = i === 0 ? 0 : 0.09 + (i % 2) * 0.07;
-    const h = 0.72 + ((i * 37) % 10) * 0.022;
-    const stem = new THREE.CylinderGeometry(0.013, 0.022, h, 3, 1, true).toNonIndexed();
+  const N = 6; // touffe plus fournie (compromis densité champ / coût par touffe)
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2 + 0.7;
+    const rr = i === 0 ? 0 : 0.10 + (i % 3) * 0.06;
+    const h = 0.80 + ((i * 37) % 10) * 0.03;
+    const stem = new THREE.CylinderGeometry(0.014, 0.024, h, 3, 1, true).toNonIndexed();
     stem.translate(0, h / 2, 0);
-    const head = new THREE.OctahedronGeometry(0.055, 0);
-    head.scale(0.75, 2.4, 0.75);
-    head.translate(0, h + 0.1, 0);
+    // Épi plein qui penche vers l'avant (le grain pèse) : deux octaèdres empilés
+    const ear1 = new THREE.OctahedronGeometry(0.06, 0);
+    ear1.scale(1.0, 2.6, 1.0);
+    ear1.translate(0, h + 0.14, 0);
+    const ear2 = new THREE.OctahedronGeometry(0.05, 0);
+    ear2.scale(0.85, 1.8, 0.85);
+    ear2.translate(0, h + 0.30, 0);
+    const head = mergeGeometries([ear1, ear2]);
+    head.rotateX(0.5);                    // l'épi retombe
+    head.translate(0, 0, 0.05);
     const stalk = mergeGeometries([stem, head]);
-    stalk.rotateZ(0.1 + ((i * 53) % 10) * 0.014);
+    stalk.rotateZ(0.12 + ((i * 53) % 10) * 0.016);
     stalk.rotateY(a);
     stalk.translate(Math.cos(a) * rr, 0, Math.sin(a) * rr);
     parts.push(stalk);
@@ -432,9 +440,19 @@ function makeWheatGeo() {
 }
 const wheatGeo = makeWheatGeo();
 // Jeune semis : petite motte verte aplatie, en lignes bien nettes
-const sproutGeo = new THREE.IcosahedronGeometry(0.17, 0);
-sproutGeo.scale(1.15, 0.75, 1.15);
-sproutGeo.translate(0, 0.1, 0);
+// Jeune pousse : petite touffe de 3 feuilles dressées et écartées (plus un
+// semis crédible qu'un caillou vert). Bas-poly, plantée dense en rangs.
+const sproutGeo = (() => {
+  const parts = [];
+  for (let i = 0; i < 3; i++) {
+    const leaf = new THREE.ConeGeometry(0.035, 0.24, 4, 1, true).toNonIndexed();
+    leaf.translate(0, 0.12, 0);
+    leaf.rotateZ((i - 1) * 0.5);
+    leaf.rotateY(i * 2.2);
+    parts.push(leaf);
+  }
+  return mergeGeometries(parts);
+})();
 // Souche : petit fût évasé coupé net
 const stumpGeo = new THREE.CylinderGeometry(0.34, 0.5, 0.55, 7);
 stumpGeo.translate(0, 0.27, 0);
@@ -466,7 +484,28 @@ leafMat.onBeforeCompile = (shader) => {
 };
 const rockMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true });
 const baleMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
+// Blé et avoine : le champ ONDULE. Des vagues de vent longues traversent la
+// parcelle, les épis se couchent puis se redressent (bend ∝ hauteur²), avec un
+// léger frisson par touffe. C'était le grand absent : le blé était figé.
 const wheatMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
+wheatMat.userData.uTime = { value: 0 };
+wheatMat.onBeforeCompile = (shader) => {
+  shader.uniforms.uTime = wheatMat.userData.uTime;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nuniform float uTime;')
+    .replace('#include <begin_vertex>', /* glsl */ `#include <begin_vertex>
+      vec3 iWpos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      float wRnd = fract(sin(iWpos.x * 12.9898 + iWpos.z * 78.233) * 43758.5453);
+      float wph = iWpos.x * 0.09 + iWpos.z * 0.07 + uTime * 1.15;
+      // Grande houle + houle secondaire décalée → le champ roule, pas de pulsation nette
+      float wave = sin(wph) + 0.45 * sin(wph * 1.7 + 2.1);
+      float frisson = sin(uTime * 5.0 + wRnd * 25.0) * 0.15;
+      float hh = clamp(position.y / 1.0, 0.0, 1.0);
+      float wbend = (wave * 0.22 + frisson * 0.06) * hh * hh;
+      transformed.x += wbend;
+      transformed.z += 0.55 * wbend;
+      transformed.y -= abs(wbend) * 0.25;`);
+};
 const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
 // Piste en ombrage LISSÉ : en flat shading, chaque facette inclinée par une
 // ornière devenait une tache sombre polygonale - lissée, l'ornière redevient
@@ -658,11 +697,13 @@ function buildTrail(originX, originZ, group) {
 
 // --- Herbe : brins courbes instanciés qui ondulent au vent, dégradé racine
 // sombre → pointe dorée, variation par brin. Vent animé dans le vertex shader.
-const GRASS_H = 0.34;
+const GRASS_H = 0.46;
+// Brin en lame courbée sur 5 paliers : large à la base, effilée en pointe, bien
+// arquée vers l'avant - lisible isolé, veloutée en masse.
 function makeBladeGeo() {
-  const ys = [0, 0.12, 0.23, GRASS_H];
-  const hw = [0.058, 0.045, 0.028, 0.0];  // largeur qui s'affine vers la pointe
-  const cz = [0, 0.015, 0.05, 0.11];      // légère courbe vers l'avant
+  const ys = [0, 0.12, 0.24, 0.36, GRASS_H];
+  const hw = [0.070, 0.058, 0.044, 0.024, 0.0]; // largeur qui s'affine vers la pointe
+  const cz = [0, 0.03, 0.08, 0.15, 0.24];       // courbe qui s'accentue en montant
   const pos = [];
   for (let i = 0; i < ys.length; i++) pos.push(-hw[i], ys[i], cz[i], hw[i], ys[i], cz[i]);
   const idx = [];
@@ -678,36 +719,55 @@ function makeBladeGeo() {
 }
 const bladeGeo = makeBladeGeo();
 
-const grassMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, side: THREE.DoubleSide });
+// Émissif chaud, modulé aux seules pointes dans le shader : fausse la lumière
+// qui traverse le brin (rétroéclairage), la prairie « respire » au soleil.
+const grassMat = new THREE.MeshStandardMaterial({
+  color: '#ffffff', roughness: 0.78, side: THREE.DoubleSide,
+  emissive: new THREE.Color(0.10, 0.16, 0.05),
+});
 grassMat.userData.uTime = { value: 0 };
 grassMat.onBeforeCompile = (shader) => {
   shader.uniforms.uTime = grassMat.userData.uTime;
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vH;\nvarying float vRnd;')
+    .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vH;\nvarying float vRnd;\nvarying float vDry;')
     .replace('#include <begin_vertex>', /* glsl */ `#include <begin_vertex>
       vH = clamp(position.y / ${GRASS_H.toFixed(3)}, 0.0, 1.0);
       vec3 iPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
       vRnd = fract(sin(iPos.x * 12.9898 + iPos.z * 78.233) * 43758.5453);
-      float ph = iPos.x * 0.16 + iPos.z * 0.13 + uTime * 1.6 + vRnd * 6.283;
-      float gust = sin(ph) + 0.5 * sin(ph * 1.9 + 1.7);        // rafales qui traversent le champ
-      float bend = gust * 0.14 * vH * vH;                      // la base reste plantée
+      // Sécheresse par plaques (grande échelle) : des zones plus dorées
+      vDry = fract(sin(dot(floor(iPos.xz * 0.035), vec2(41.3, 289.1))) * 7919.0);
+      // Rafales cohérentes qui balaient le champ en diagonale + frisson de pointe
+      float wind = uTime * 1.4;
+      float wave = sin(iPos.x * 0.13 + iPos.z * 0.10 + wind + vRnd * 6.283)
+                 + 0.5 * sin(iPos.x * 0.05 - iPos.z * 0.08 + wind * 0.6);
+      float flutter = sin(uTime * 7.0 + vRnd * 30.0) * 0.25;
+      float bend = (wave * 0.20 + flutter * 0.06) * vH * vH;    // la base reste plantée
       transformed.x += bend;
-      transformed.z += 0.5 * bend;
-      transformed.y -= abs(bend) * 0.3;`);
+      transformed.z += 0.6 * bend;
+      transformed.y -= abs(bend) * 0.4;`);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying float vRnd;')
+    .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying float vRnd;\nvarying float vDry;')
     .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
-      vec3 root = vec3(0.23, 0.37, 0.13);
-      vec3 tip  = vec3(0.66, 0.78, 0.32);
+      // Prairie multi-teintes : chaque brin tire vers le vert vif, l'olive ou
+      // la paille dorée - la masse chatoie au lieu d'être un aplat vert.
+      vec3 root  = vec3(0.15, 0.29, 0.08);
+      vec3 lush  = vec3(0.50, 0.73, 0.24);
+      vec3 olive = vec3(0.67, 0.71, 0.24);
+      vec3 straw = vec3(0.85, 0.68, 0.28);
+      float tSel = fract(vRnd * 2.7 + vDry * 1.3);
+      vec3 tip = tSel < 0.42 ? lush : (tSel < 0.72 ? olive : straw);
+      tip = mix(tip, straw, vDry * 0.6);                       // plaques sèches marquées
       vec3 gcol = mix(root, tip, vH * vH);
-      gcol *= 0.80 + 0.40 * vRnd;                              // brins plus clairs / plus sombres
-      gcol = mix(gcol, gcol * vec3(1.12, 1.06, 0.68), vRnd * 0.5 * vH); // pointes dorées
-      diffuseColor.rgb *= gcol;`);
+      gcol *= 0.68 + 0.55 * vRnd;                              // fort contraste clair / sombre
+      diffuseColor.rgb *= gcol;`)
+    // Le rétroéclairage ne concerne que le haut du brin (les pointes rayonnent)
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= vH * vH * (0.5 + 0.8 * vRnd);');
 };
 
-// Fait avancer l'animation de vent de toute l'herbe (appelé depuis la boucle)
+// Fait avancer l'animation de vent de l'herbe ET des céréales (boucle de jeu)
 export function updateGrass(t) {
   grassMat.userData.uTime.value = t;
+  wheatMat.userData.uTime.value = t;
 }
 
 // Herbe d'un chunk : mesh instancié autonome, seedé sur (cx,cz) → l'herbe
@@ -741,8 +801,8 @@ function buildGrassChunk(cx, cz) {
       if (Math.abs(heightAt(wx + 0.9, wz) - h) > 0.85) continue; // ni sur les talus/parois
       dummy.position.set(wx, h - 0.03, wz);
       dummy.rotation.set(0, rng() * Math.PI, 0);
-      const s = 0.8 + rng() * 0.9;
-      dummy.scale.set(s, s * (0.8 + rng() * 0.7), s);
+      const s = 0.8 + rng() * 1.0;
+      dummy.scale.set(s, s * (0.6 + rng() * 1.1), s); // forte variation de hauteur
       dummy.updateMatrix();
       im.setMatrixAt(gi++, dummy.matrix);
     }
@@ -754,10 +814,15 @@ function buildGrassChunk(cx, cz) {
   im.frustumCulled = true;
   return im;
 }
-const GRASS_STEP = 0.42;
-const GRASS_MAX = 34000;
+const GRASS_STEP = 0.37;
+const GRASS_MAX = 47000; // couvre un chunk entièrement herbeux sans rognage
 const scorchCol = new THREE.Color(); // tampon du fondu vers la cendre
 const TRUNKY_GEOS = new Set([trunkGeo, stumpGeo, logGeo]); // carbonisés en « bois », pas en « feuillage »
+// Ce qui DISPARAÎT en brûlant (ne noircit pas) : le feuillage des arbres (les
+// troncs restent, calcinés → forêt de piquets noirs), les buissons, et les
+// cultures rases (blé, jeunes pousses). Il ne reste que le sol cendré + les fûts.
+const VANISH_GEOS = new Set([pineGeo, blobGeo, bushGeo, wheatGeo, sproutGeo]);
+const ZERO_MAT = new THREE.Matrix4().set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
 const cWhite = new THREE.Color('#ffffff');
 
@@ -983,24 +1048,27 @@ function buildChunk(cx, cz) {
         if (q === 0 || q === 4) { // céréales sur pied (blé, avoine)
           const a = q * 0.9 + 0.35;
           const ca = Math.cos(a), sa = Math.sin(a);
-          if (Math.sin((wx * ca + wz * sa) * 0.8) < 0.88) continue;
-          if (rng() < 0.18) continue; // trous dans les rangs
-          const jr = (rng() - 0.5) * 1.0; // glissement le long du rang
+          // Rangs serrés et larges : un vrai champ plein, pas des épis épars
+          if (Math.sin((wx * ca + wz * sa) * 1.5) < -0.25) continue;
+          if (rng() < 0.08) continue; // rares trous dans les rangs
+          const jr = (rng() - 0.5) * 0.9; // glissement le long du rang
           const px = wx - sa * jr, pz = wz + ca * jr;
           dummy.position.set(px, heightAt(px, pz) - 0.03, pz);
           dummy.rotation.set(0, rng() * Math.PI * 2, 0);
-          const s = 0.85 + rng() * 0.4;
-          dummy.scale.set(s, s * (0.9 + rng() * 0.3), s);
+          const s = 0.95 + rng() * 0.45;
+          dummy.scale.set(s, s * (0.95 + rng() * 0.35), s);
           dummy.updateMatrix();
           const pal = q === 0 ? STRAW_COLORS : OAT_COLORS;
           wheats.push({ m: dummy.matrix.clone(), c: pal[Math.floor(rng() * pal.length)] });
-        } else if (q === 1) { // jeunes pousses en lignes bien nettes
+        } else if (q === 1) { // jeunes pousses : rangs serrés = tapis tendre
           const ca = Math.cos(1.25), sa = Math.sin(1.25);
-          if (Math.sin((wx * ca + wz * sa) * 0.8) < 0.88) continue;
-          if (rng() < 0.12) continue;
-          dummy.position.set(wx, heightAt(wx, wz) - 0.02, wz);
+          if (Math.sin((wx * ca + wz * sa) * 1.6) < -0.35) continue;
+          if (rng() < 0.06) continue;
+          const jr = (rng() - 0.5) * 0.9;
+          const px = wx - sa * jr, pz = wz + ca * jr;
+          dummy.position.set(px, heightAt(px, pz) - 0.02, pz);
           dummy.rotation.set(0, rng() * Math.PI * 2, 0);
-          const s = 0.7 + rng() * 0.6;
+          const s = 0.55 + rng() * 0.45;
           dummy.scale.set(s, s * (0.8 + rng() * 0.4), s);
           dummy.updateMatrix();
           sprouts.push({ m: dummy.matrix.clone(), c: SPROUT_COLORS[Math.floor(rng() * SPROUT_COLORS.length)] });
@@ -1091,21 +1159,29 @@ function buildChunk(cx, cz) {
         if (scorchAt(it.m.elements[12], it.m.elements[14]) > 0.5) it.c = col;
       }
     };
+    // Seul le bois calciné reste (troncs, souches, chablis, bottes) ; le
+    // feuillage et les buissons, eux, ne repoussent pas là où ça a brûlé.
     charify(trunks, cCharTrunk);
     charify(stumps, cCharTrunk);
     charify(logs, cCharTrunk);
-    for (const arr of [pines, blobs, bushes, bales, wheats, sprouts]) charify(arr, cCharVeg);
+    charify(bales, cCharVeg);
   }
+  // Feuillage / buissons / cultures : là où ça a brûlé, ils ne repoussent pas →
+  // il ne reste que les fûts noirs dressés sur un sol cendré (forêt calcinée).
+  const burned = (it) => scorchAt(it.m.elements[12], it.m.elements[14]) > 0.5;
+  const cut = (arr) => (scorchAt ? arr.filter((it) => !burned(it)) : arr);
+  const pinesLive = cut(pines), blobsLive = cut(blobs), bushesLive = cut(bushes);
+  const wheatsLive = cut(wheats), sproutsLive = cut(sprouts);
 
   const veg = []; // végétation noircissable par le feu (les rochers, non)
   addInstances(group, trunkGeo, trunkMat, trunks, true, veg);
-  addInstances(group, pineGeo, leafMat, pines, true, veg);
-  addInstances(group, blobGeo, leafMat, blobs, true, veg);
-  addInstances(group, bushGeo, leafMat, bushes, false, veg);
+  addInstances(group, pineGeo, leafMat, pinesLive, true, veg);
+  addInstances(group, blobGeo, leafMat, blobsLive, true, veg);
+  addInstances(group, bushGeo, leafMat, bushesLive, false, veg);
   addInstances(group, rockGeo, rockMat, rocks, true);
   addInstances(group, baleGeo, baleMat, bales, true, veg);
-  if (showWheat) addInstances(group, wheatGeo, wheatMat, wheats, false, veg);
-  addInstances(group, sproutGeo, leafMat, sprouts, false, veg);
+  if (showWheat) addInstances(group, wheatGeo, wheatMat, wheatsLive, false, veg);
+  addInstances(group, sproutGeo, leafMat, sproutsLive, false, veg);
   addInstances(group, stumpGeo, deadMat, stumps, true, veg);
   addInstances(group, logGeo, deadMat, logs, true, veg);
 
@@ -1166,16 +1242,25 @@ export class ChunkManager {
             touched = true;
           }
           if (touched) col.needsUpdate = true;
-          // Végétation instanciée : tout ce qui tombe dans le rayon noircit
+          // Végétation instanciée : les troncs/souches/bottes noircissent, mais
+          // le FEUILLAGE, les buissons et les cultures DISPARAISSENT (matrice à
+          // zéro) → il ne reste que les fûts calcinés dressés.
           for (const v of entry.veg) {
-            let vt = false;
+            const vanish = VANISH_GEOS.has(v.im.geometry);
+            let vt = false, mt = false;
             for (let i = 0; i < v.xs.length; i++) {
               const dx = v.xs[i] - x, dz = v.zs[i] - z;
               if (dx * dx + dz * dz > r2) continue;
-              v.im.setColorAt(i, TRUNKY_GEOS.has(v.im.geometry) ? cCharTrunk : cCharVeg);
-              vt = true;
+              if (vanish) {
+                v.im.setMatrixAt(i, ZERO_MAT);
+                mt = true;
+              } else {
+                v.im.setColorAt(i, TRUNKY_GEOS.has(v.im.geometry) ? cCharTrunk : cCharVeg);
+                vt = true;
+              }
             }
             if (vt) v.im.instanceColor.needsUpdate = true;
+            if (mt) v.im.instanceMatrix.needsUpdate = true;
           }
         }
         // Herbe : les brins dans le rayon sont écrasés (base de matrice à zéro)

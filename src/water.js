@@ -109,7 +109,9 @@ export class WaterSystem {
     this._v = new THREE.Vector3();
     this._slope = new THREE.Vector2();
     this._splashPend = [];
-    this._foamColors = [new THREE.Color('#ffffff'), new THREE.Color('#e2f3ff'), new THREE.Color('#f2fbff')];
+    // Blanc-bleu sous le seuil du bloom (~0.82 de luminance) : la mousse lit
+    // « écume » sans rayonner comme une source lumineuse.
+    this._foamColors = [new THREE.Color('#bcc9d3'), new THREE.Color('#b4c4d1'), new THREE.Color('#c6d2da')];
   }
 
   _spawnDrop(px, py, pz, vx, vy, vz, life, scale, type) {

@@ -354,6 +354,9 @@ window.addEventListener('keydown', (e) => {
       cmdPanZ = 0;
       cmdAlt = CMD_ALT_MIN; // zoom à 100 % par défaut (vue au plus près)
       cmdTool = 1;
+      // Bloom bridé en vue tactique : de haut, les flammes additives d'un grand
+      // feu se superposent et blanchissent tout - on calme la floraison.
+      bloom.strength = 0.18;
     }
   }
   if (['ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
@@ -412,6 +415,25 @@ function makeRing(color, rIn, rOut) {
   return ring;
 }
 const aimRing = makeRing('#cfeaff', 0.55, 0.8);
+// Balise de visée : un halo qui flotte AU-DESSUS du point visé et se dessine
+// par-dessus tout (depthTest désactivé) → on repère toujours sa cible, même
+// cachée sous un buisson, la mousse ou les flammes. Halo billboardé + tige.
+const aimBeacon = (() => {
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({
+    color: '#bfe6ff', transparent: true, opacity: 0.92,
+    side: THREE.DoubleSide, depthTest: false, depthWrite: false,
+  });
+  const halo = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.82, 28), mat);
+  const chevron = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.7, 4), mat);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 6), mat);
+  for (const m of [halo, chevron, stem]) m.renderOrder = 999;
+  grp.add(halo, chevron, stem);
+  grp.visible = false;
+  scene.add(grp);
+  return { grp, mat, halo, chevron, stem };
+})();
+const _beaconQuat = new THREE.Quaternion();
 // Marqueurs d'ordres des renforts : sélection (blanc), destination (bleu),
 // cible d'arrosage (orange) - un jeu de rings par renfort
 const selRing = makeRing('#ffffff', 1.9, 2.3);
@@ -607,6 +629,7 @@ function exitCommandMode() {
   paint.clear();
   clearSelection();
   dropMarker.hide();
+  bloom.strength = (AMBIANCES[settings.ambiance] || AMBIANCES.jour).bloom; // restaure
 }
 
 // --- Curseurs personnalisés « cosy » : SVG inline (formes rondes, crème sur
@@ -887,6 +910,7 @@ function updateAim(dt) {
   aimValid = false;
   if (aiming && !commandMode && raymarchCursor(aimPoint)) aimValid = true;
   aimRing.visible = aimValid;
+  aimBeacon.grp.visible = aimValid;
   // Chaque lance vise avec sa propre élévation balistique. Un renfort avec un
   // ordre d'arrosage individuel gère sa cible ; sinon il copie le joueur.
   const aimTruck = (t, target) => {
@@ -900,8 +924,19 @@ function updateAim(dt) {
     water.emit(tipPos, tipDir, dt);
   };
   if (aimValid) {
-    aimRing.position.set(aimPoint.x, heightAt(aimPoint.x, aimPoint.z) + 0.12, aimPoint.z);
+    const bgy = heightAt(aimPoint.x, aimPoint.z);
+    aimRing.position.set(aimPoint.x, bgy + 0.12, aimPoint.z);
     aimRing.scale.setScalar(1 + Math.sin(worldTime * 6) * 0.07);
+    // Balise flottante toujours visible : halo billboardé + chevron + tige
+    aimBeacon.grp.position.set(aimPoint.x, bgy, aimPoint.z);
+    const hover = 2.7 + Math.sin(worldTime * 3.5) * 0.18;
+    aimBeacon.halo.position.y = hover;
+    aimBeacon.halo.quaternion.copy(camera.quaternion);
+    aimBeacon.halo.scale.setScalar(1 + Math.sin(worldTime * 6) * 0.12);
+    aimBeacon.chevron.rotation.set(Math.PI, 0, 0);
+    aimBeacon.chevron.position.y = hover - 0.78;
+    aimBeacon.stem.position.y = hover * 0.5;
+    aimBeacon.stem.scale.y = hover;
     aimTruck(car, aimPoint);
     if (firing) fireTruck(car);
   } else {
@@ -1138,6 +1173,31 @@ const AMBIANCES = {
 // les ombres s'allongent et structurent l'image - réglé par l'ambiance
 const sunOff = new THREE.Vector3(90, 85, 40);
 
+// --- Immersion « dans l'incendie » : superposée à l'ambiance de base. Quand le
+// joueur est cerné par un grand feu (beaucoup de cellules en flamme à portée),
+// la brume se referme (on voit beaucoup moins loin), le ciel devient un dôme
+// sombre à l'horizon orange, l'image s'assombrit et vire au roux - comme
+// étouffé par la fumée. On garde une copie des valeurs de base posées par
+// applyAmbiance puis on lerp vers ce look selon la densité de feu. ---
+const atmoBase = {
+  fog: new THREE.Color(), skyTop: new THREE.Color(), skyBottom: new THREE.Color(),
+  warm: new THREE.Color(), cool: new THREE.Color(), sat: 1,
+};
+const SMOKE_ATMO = {
+  fog: new THREE.Color('#93745a'), skyTop: new THREE.Color('#6a5240'),
+  skyBottom: new THREE.Color('#b87344'), warm: new THREE.Color('#cd7a34'),
+  cool: new THREE.Color('#66503a'),
+};
+const BASE_EXPOSURE = 1.35;
+let atmoImm = 0;                 // immersion lissée 0..1
+let immLightsSaved = null;       // état des phares avant immersion (pour restaurer)
+const _atmoTmp = new THREE.Color();
+function setAllLights(on) {
+  car.lightsOn = on;
+  convoy.setLights(on);
+  brigade.setLights(on);
+}
+
 function applyAmbiance(name) {
   const a = AMBIANCES[name] || AMBIANCES.jour;
   sunOff.set(a.sunOff[0], a.sunOff[1], a.sunOff[2]);
@@ -1159,6 +1219,69 @@ function applyAmbiance(name) {
   gradePass.uniforms.cool.value.set(a.cool);
   gradePass.uniforms.saturation.value = a.sat;
   bloom.strength = a.bloom;
+  // Mémorise le look de base : l'immersion incendie s'y superpose chaque frame
+  atmoBase.fog.set(a.fog);
+  atmoBase.skyTop.set(a.skyTop);
+  atmoBase.skyBottom.set(a.skyBottom);
+  atmoBase.warm.set(a.warm);
+  atmoBase.cool.set(a.cool);
+  atmoBase.sat = a.sat;
+}
+
+// Rétablit l'ambiance de base (aucune immersion) - vue tactique et hors-feu.
+function restoreBaseAtmo(wideFog) {
+  scene.fog.near = wideFog ? 600 : 90;
+  scene.fog.far = wideFog ? Math.max(2600, cmdAlt * 12) : 420;
+  scene.fog.color.copy(atmoBase.fog);
+  sky.material.uniforms.top.value.copy(atmoBase.skyTop);
+  sky.material.uniforms.bottom.value.copy(atmoBase.skyBottom);
+  horizonColor.copy(atmoBase.skyBottom);
+  renderer.toneMappingExposure = BASE_EXPOSURE;
+  gradePass.uniforms.warm.value.copy(atmoBase.warm);
+  gradePass.uniforms.cool.value.copy(atmoBase.cool);
+  gradePass.uniforms.saturation.value = atmoBase.sat;
+}
+
+// Bascule progressivement l'atmosphère vers le « dedans du feu ».
+function updateFireAtmosphere(dt) {
+  // Vue tactique : PAS d'immersion, et brume repoussée loin (sinon tout blanchit
+  // au dézoom). Les phares éventuellement forcés sont rendus.
+  if (commandMode) {
+    atmoImm = 0;
+    if (immLightsSaved !== null) { setAllLights(immLightsSaved); immLightsSaved = null; }
+    restoreBaseAtmo(true);
+    return;
+  }
+  // Déclenchement de PROXIMITÉ : il faut être à ~10-15 m des flammes (plein effet
+  // ≤ 12 m, nul au-delà de ~28 m), pondéré par un vrai brasier autour de soi et
+  // par le COMBUSTIBLE (plein en pinède, quasi nul sur un feu d'herbe).
+  let target = 0;
+  if (fire.info.burning > 0) {
+    const prox = 1 - THREE.MathUtils.smoothstep(fire.info.dist, 12, 28);
+    const size = THREE.MathUtils.smoothstep(fire.info.nearby, 3, 14);
+    const forest = THREE.MathUtils.smoothstep(fire.info.nearFuel, 0.45, 0.8);
+    target = prox * size * forest;
+  }
+  atmoImm += (target - atmoImm) * Math.min(1, dt * 1.6); // réactif : on entre/sort vite
+  const k = atmoImm;
+  // Phares allumés pour percer la fumée (aide au déplacement), état restauré à la
+  // sortie. Le joueur peut toujours corriger avec L.
+  if (k > 0.4 && immLightsSaved === null) { immLightsSaved = car.lightsOn; setAllLights(true); }
+  else if (k < 0.15 && immLightsSaved !== null) { setAllLights(immLightsSaved); immLightsSaved = null; }
+  if (k < 0.003) { restoreBaseAtmo(false); return; }
+  // Visibilité réduite mais pas étouffante quand on est dans la fumée
+  scene.fog.near = 90 + (20 - 90) * k;
+  scene.fog.far = 420 + (150 - 420) * k;
+  scene.fog.color.copy(atmoBase.fog).lerp(SMOKE_ATMO.fog, k * 0.85);
+  // Ciel : horizon embrasé, à peine assombri
+  sky.material.uniforms.top.value.copy(atmoBase.skyTop).lerp(SMOKE_ATMO.skyTop, k);
+  sky.material.uniforms.bottom.value.copy(atmoBase.skyBottom).lerp(SMOKE_ATMO.skyBottom, k);
+  horizonColor.copy(sky.material.uniforms.bottom.value);
+  // Étalonnage roux, assombrissement TRÈS léger (la fumée teinte, elle n'éteint pas)
+  renderer.toneMappingExposure = BASE_EXPOSURE * (1 - 0.07 * k);
+  gradePass.uniforms.warm.value.copy(atmoBase.warm).lerp(SMOKE_ATMO.warm, k);
+  gradePass.uniforms.cool.value.copy(atmoBase.cool).lerp(SMOKE_ATMO.cool, k);
+  gradePass.uniforms.saturation.value = atmoBase.sat * (1 - 0.08 * k);
 }
 
 // --- Paramètres (menu ⚙) : appliqués à chaud, pause quand le menu est ouvert ---
@@ -1255,6 +1378,7 @@ function loop() {
     updateAim(dt);
     fire.travel = distance;
     fire.update(dt, worldTime, car.pos);
+    updateFireAtmosphere(dt);
     paint.update(worldTime);
     // Vue aérienne : herbe masquée - les brins subpixels scintillaient
     // (flashs au sol) une fois passés dans le sharpen et le bloom
