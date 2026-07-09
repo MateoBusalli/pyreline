@@ -77,12 +77,14 @@ export function avoidObstacles(t, terrain, input) {
 const STAND = { x: 0, z: 0 }; // point de station réutilisé (zéro alloc)
 
 // Cerveau pompier : choisit une cellule en feu (réservée via cell.claim pour
-// que deux camions n'arrosent pas la même), se met en station à ~18 m et ouvre
+// que deux camions n'arrosent pas la même), se met en station à ~26 m et ouvre
 // la lance via aiWater/aiHasWater/aiLance - la visée balistique est faite par
 // l'appelant. anchor/anchorR bornent la zone d'intervention (escorte qui reste
-// près du joueur) ; null = tout le front. Renvoie l'input de conduite, ou null
-// si plus rien à éteindre dans le périmètre.
-export function firefightStep(t, fire, anchor, anchorR) {
+// près du joueur) ; null = tout le front. sector (azimut en rad, optionnel) :
+// le camion privilégie les cellules situées de CE côté-là du foyer - c'est ce
+// qui disperse la brigade tout autour du feu au lieu de l'agglutiner.
+// Renvoie l'input de conduite, ou null si plus rien à éteindre dans le périmètre.
+export function firefightStep(t, fire, anchor, anchorR, sector = null) {
   let tgt = t.fireTarget || null;
   // Cible invalide : éteinte, volée, ou sortie du périmètre d'intervention
   if (tgt && (tgt.st !== 1 || tgt.claim !== t
@@ -90,13 +92,36 @@ export function firefightStep(t, fire, anchor, anchorR) {
     if (tgt.claim === t) tgt.claim = null;
     tgt = null;
   }
+  // Sécurité AVANT tout : trop près du front (voire dedans) → on s'écarte à
+  // l'opposé de la flamme la plus proche, sans jamais rester figé au milieu
+  let nearD2 = Infinity, nx = 0, nz = 0;
+  for (const c of fire.active) {
+    const dd = (c.x - t.pos.x) ** 2 + (c.z - t.pos.z) ** 2;
+    if (dd < nearD2) { nearD2 = dd; nx = c.x; nz = c.z; }
+  }
+  if (nearD2 < 14 * 14) {
+    const ax = t.pos.x - nx, az = t.pos.z - nz;
+    const al = Math.hypot(ax, az) || 1;
+    STAND.x = t.pos.x + (ax / al) * 22;
+    STAND.z = t.pos.z + (az / al) * 22;
+    t.aiHasWater = false;
+    t.aiLance = false;
+    return seekInput(t, STAND, 0, false);
+  }
   if (!tgt) {
     let best = Infinity;
     for (const c of fire.active) {
       if (c.claim && c.claim !== t) continue;
       if (anchor && Math.hypot(c.x - anchor.x, c.z - anchor.z) > anchorR) continue;
-      const d2 = (c.x - t.pos.x) ** 2 + (c.z - t.pos.z) ** 2;
-      if (d2 < best) { best = d2; tgt = c; }
+      const d = Math.hypot(c.x - t.pos.x, c.z - t.pos.z);
+      let score = d;
+      // Discipline de secteur : une cellule à l'opposé de mon azimut « coûte »
+      // jusqu'à ~140 m de plus - je la laisse à une autre unité
+      if (sector !== null && fire.info.burning > 3) {
+        const ca = Math.atan2(c.x - fire.info.cx, c.z - fire.info.cz);
+        score = d + Math.abs(wrapAngle(ca - sector)) * 45;
+      }
+      if (score < best) { best = score; tgt = c; }
     }
     if (tgt) tgt.claim = t;
   }
@@ -109,13 +134,14 @@ export function firefightStep(t, fire, anchor, anchorR) {
   t.aiWater.set(tgt.x, tgt.gy, tgt.z);
   const dx = t.pos.x - tgt.x, dz = t.pos.z - tgt.z;
   const d = Math.hypot(dx, dz) || 1;
-  const inRange = d < 32;                  // portée de lance ≈ 45 m, marge de visée
+  const inRange = d < 38;                  // portée de lance ≈ 45 m, marge de visée
   t.aiHasWater = inRange;
   t.aiLance = inRange;
-  if (d > 24) {
-    // Mise en station à 18 m de la cible, du côté où on se trouve déjà
-    STAND.x = tgt.x + (dx / d) * 18;
-    STAND.z = tgt.z + (dz / d) * 18;
+  if (d > 34) {
+    // Mise en station à 26 m de la cible, du côté où on se trouve déjà -
+    // bonne distance de sécurité, la lance porte largement
+    STAND.x = tgt.x + (dx / d) * 26;
+    STAND.z = tgt.z + (dz / d) * 26;
     return seekInput(t, STAND, 0, true);
   }
   // En position : on s'immobilise et on laisse la lance travailler

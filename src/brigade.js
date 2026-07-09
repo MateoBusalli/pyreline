@@ -44,6 +44,7 @@ export class Brigade {
     t.aiLance = false;
     t.aiMode = 'auto';                // 'auto' | 'goto' | 'water' (ordres RTS)
     t.aiGoto = new THREE.Vector3();
+    t.aiSector = 0;                   // azimut d'attaque autour du feu (rad)
     t.lightsOn = this.defaultLights;
     this.trucks.push(t);
     return t;
@@ -112,6 +113,19 @@ export class Brigade {
     let cx = playerPos.x, cz = playerPos.z;
     if (fire.info.burning > 0) { cx = fire.info.cx; cz = fire.info.cz; }
 
+    // Secteurs d'attaque : la brigade se répartit AUTOUR du feu par unités de
+    // 2-3 camions, chacune sur son propre azimut - le choix de cible de
+    // firefightStep privilégie ce secteur, donc ils encerclent le foyer au
+    // lieu de s'agglutiner tous au même point
+    const unitSize = this.n >= 9 ? 3 : 2;
+    const units = Math.ceil(this.n / unitSize);
+    const sectorBase = Math.random() * Math.PI * 2;
+    for (let k = 0; k < this.n; k++) {
+      const u = Math.floor(k / unitSize);
+      this.trucks[k].aiSector = sectorBase + (u / units) * Math.PI * 2
+        + ((k % unitSize) - (unitSize - 1) / 2) * 0.3; // petit écart dans l'unité
+    }
+
     // Point de la route le plus proche du centre d'intervention
     let bestZ = cz, bestD = Infinity;
     for (let dz = -400; dz <= 400; dz += 10) {
@@ -137,14 +151,15 @@ export class Brigade {
       return;
     }
 
-    // Route trop loin : périmètre autour du feu, par groupes de trois
-    for (let k = 0; k < this.n; k += 3) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 85 + Math.random() * 30;
+    // Route trop loin : périmètre autour du feu, chaque unité apparaît DANS
+    // son secteur d'attaque (cohérent avec la cible qu'elle choisira)
+    for (let k = 0; k < this.n; k += unitSize) {
+      const a = this.trucks[k].aiSector;
+      const r = 90 + Math.random() * 25;
       const ux = cx + Math.sin(a) * r;
       const uz = cz + Math.cos(a) * r;
       const heading = Math.atan2(cx - ux, cz - uz);
-      for (let j = 0; j < 3 && k + j < this.n; j++) {
+      for (let j = 0; j < unitSize && k + j < this.n; j++) {
         const t = this.trucks[k + j];
         t.placeAt(ux - Math.sin(heading) * 14 * j, uz - Math.cos(heading) * 14 * j, heading);
         t.setBeacons(true);
@@ -170,8 +185,9 @@ export class Brigade {
         // Ordre d'arrosage : stationner et tenir le jet sur la cible
         input = { throttle: t.speed > 0.6 ? -0.5 : 0, steer: 0, handbrake: false };
       } else {
-        // Autonome : tout le front est à eux ; sans feu, ils restent postés
-        input = firefightStep(t, fire, null, Infinity)
+        // Autonome : tout le front est à eux, chacun dans son secteur ;
+        // sans feu, ils restent postés
+        input = firefightStep(t, fire, null, Infinity, t.aiSector)
           || { throttle: t.speed > 0.5 ? -0.5 : 0, steer: 0, handbrake: false };
       }
       avoidObstacles(t, terrain, input);

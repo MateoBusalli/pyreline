@@ -14,6 +14,9 @@ export const settings = {
   brigadeCount: 6,      // camions du renfort global (B), max 15
   grass: true,          // afficher les brins d'herbe
   wheat: true,          // afficher les épis de blé
+  volMaster: 80,        // volume général (%)
+  volSfx: 100,          // volume des effets : feu, eau, moteurs, sirènes (%)
+  volAmb: 60,           // volume de l'ambiance : vent, oiseaux, grillons (%)
   renderScale: 100,     // échelle de rendu interne (% de la fenêtre)
   ao: true,             // occlusion ambiante (GTAO, la passe la plus chère)
   shadowHigh: true,     // ombres 2048² (sinon 1024²)
@@ -57,6 +60,12 @@ export class SettingsUI {
     gear.title = 'Paramètres';
     document.body.appendChild(gear);
 
+    // Rappel de raccourci sous l'engrenage : Échap ouvre/ferme ce menu
+    const gearHint = document.createElement('div');
+    gearHint.id = 'gearHint';
+    gearHint.innerHTML = '<kbd>ÉCHAP</kbd>';
+    document.body.appendChild(gearHint);
+
     // Voile + panneau modal
     const overlay = document.createElement('div');
     overlay.id = 'settingsOverlay';
@@ -76,6 +85,10 @@ export class SettingsUI {
     panel.appendChild(this._range('Rechargement Canadair', 'canadairCd', 5, 90, 5, (v) => `${v} s`));
     panel.appendChild(this._range('Rechargement hélico', 'heliCd', 5, 60, 1, (v) => `${v} s`));
     panel.appendChild(this._range('Camions du renfort global (B)', 'brigadeCount', 1, 15, 1, (v) => `${v}`));
+    panel.appendChild(this._sep('Audio'));
+    panel.appendChild(this._range('Volume général', 'volMaster', 0, 100, 5, (v) => `${v} %`));
+    panel.appendChild(this._range('Effets', 'volSfx', 0, 100, 5, (v) => `${v} %`));
+    panel.appendChild(this._range('Ambiance', 'volAmb', 0, 100, 5, (v) => `${v} %`));
     panel.appendChild(this._sep('Graphismes'));
     panel.appendChild(this._range('Échelle de rendu', 'renderScale', 50, 100, 5, (v) => `${v} %`));
     panel.appendChild(this._toggle('Occlusion ambiante', 'ao'));

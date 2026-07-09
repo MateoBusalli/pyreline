@@ -17,6 +17,7 @@ import { Hud } from './hud.js';
 import { settings, SettingsUI } from './settings.js';
 import { Helicopter } from './heli.js';
 import { LightningSystem, PaintZone } from './rts.js';
+import { AudioSystem } from './audio.js';
 
 // --- Rendu ---
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -238,6 +239,7 @@ composer.addPass(new OutputPass());
 const terrain = new ChunkManager(scene);
 const car = new Car(scene);
 car.spotEnabled = true; // le camion du joueur a de vrais phares la nuit
+car.sirenOn = false;    // deux-tons (touche N) - séparé des gyros, coupé avec eux
 setVegVisible(settings.grass, settings.wheat); // réglages restaurés du cache
 terrain.update(car.pos.x, car.pos.z, 100); // pré-génère tout autour du spawn
 const water = new WaterSystem(scene);
@@ -255,6 +257,11 @@ const paint = new PaintZone(scene);     // zone peinte de l'outil 3
 const dropMarker = new DropMarker(scene);
 const tracks = new TrackSystem(scene);
 const dust = new DustSystem(scene);
+// Sound design procédural : tout est synthétisé (aucun fichier audio). Le
+// moteur suit l'état du jeu chaque frame ; il enveloppe WaterSystem pour
+// entendre TOUTES les lances (joueur, escortes, brigade) sans rien brancher.
+const audio = new AudioSystem(camera);
+audio.attachWater(water);
 
 // --- Entrées clavier (e.code = position physique → AZERTY et QWERTY) ---
 const keys = new Set();
@@ -276,6 +283,7 @@ function escortIndices(sel) {
 
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
+  if (!e.repeat) hud.flashUnitKey(e.code); // clignotement de la ligne talkie
   const sel = heldEscort();
   // Échap : menu pause (partout)
   if (e.code === 'Escape' && !e.repeat) {
@@ -306,6 +314,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyX' && !e.repeat && sel !== null) for (const i of escortIndices(sel)) convoy.toggleAuto(i);
   if (e.code === 'KeyB' && !e.repeat) {
     brigade.toggle(fire, car.pos); // renfort global
+    audio.radio();
     hud.radioMessage(brigade.active
       ? 'Toutes unités secteur, convergence sur foyer'
       : 'Renforts secteur désengagés');
@@ -314,6 +323,11 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyG' && !e.repeat) {
     car.toggleBeacons();
     convoy.setBeacons(car.beaconsOn); // gyros synchronisés sur le leader
+    if (!car.beaconsOn) car.sirenOn = false; // pas de deux-tons sans gyros
+  }
+  // Sirène deux-tons de l'unité : activable seulement gyros allumés
+  if (e.code === 'KeyN' && !e.repeat && car.beaconsOn) {
+    car.sirenOn = !car.sirenOn;
   }
   if (e.code === 'KeyL' && !e.repeat) {
     car.lightsOn = !car.lightsOn; // phares avant + feux de position arrière
@@ -321,10 +335,11 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyC' && !e.repeat) {
     convoy.toggle(car); // appeler/renvoyer les renforts
+    audio.radio();
     hud.radioMessage(convoy.active ? 'Renfort demandé, on arrive' : 'Bien reçu, retour à la base');
   }
-  // F : départ de feu sous le curseur (bac à sable - marche aussi en vue aérienne)
-  if (e.code === 'KeyF' && !e.repeat && raymarchCursor(orderPt, 500)) {
+  // F : départ de feu sous le curseur (bac à sable) - réservé à la vue tactique
+  if (e.code === 'KeyF' && !e.repeat && commandMode && raymarchCursor(orderPt, 600)) {
     fire.ignite(orderPt.x, orderPt.z);
   }
   if (e.code === 'KeyV' && !e.repeat) {
@@ -413,6 +428,7 @@ function confirmAt(p, color) {
   confirmRing.material.color.set(color);
   confirmRing.position.set(p.x, heightAt(p.x, p.z) + 0.2, p.z);
   confirmT = 0;
+  audio.uiConfirm();
 }
 
 // --- Mode commandement Canadair (touche V) : vue aérienne, clic droit glissé
@@ -659,6 +675,7 @@ canvas.addEventListener('mousedown', (e) => {
       if (!raymarchCursor(orderPt, 600)) return;
       const hit = pickTruckAt(orderPt);
       if (hit) {
+        audio.uiSelect();
         if (e.shiftKey) {
           const i = rtsSelection.indexOf(hit);
           if (i >= 0) rtsSelection.splice(i, 1);
@@ -689,6 +706,7 @@ canvas.addEventListener('mousedown', (e) => {
       // Foudre : éclair + départ de feu
       if (raymarchCursor(orderPt, 600)) {
         lightning.strike(orderPt.x, orderPt.z);
+        audio.thunder(orderPt);
         fire.ignite(orderPt.x, orderPt.z);
       }
     }
@@ -1062,6 +1080,11 @@ function updateHUD(dt) {
   hudState.kmh = car.speed * 3.6;
   hudState.km = distance / 1000;
   hudState.beacons = car.beaconsOn;
+  hudState.siren = car.sirenOn;
+  hudState.lights = car.lightsOn;
+  hudState.rpm = car.rpm;
+  hudState.gear = car.gear;
+  hudState.brigadeActive = brigade.active;
   hudState.fire = fire.info.burning > 0;
   hudState.commandMode = commandMode;
   hudState.tool = cmdTool;
@@ -1178,6 +1201,11 @@ function applySetting(key) {
       composerTarget.dispose(); // le framebuffer se recrée avec le bon échantillonnage
       break;
     case 'spawnBiome': respawnBiome(settings.spawnBiome); break;
+    case 'volMaster':
+    case 'volSfx':
+    case 'volAmb':
+      audio.setVolumes(settings.volMaster, settings.volSfx, settings.volAmb);
+      break;
   }
 }
 
@@ -1197,8 +1225,8 @@ function respawnBiome(b) {
   fire.travel = 0;
 }
 
-const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; });
-for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeCount', 'renderScale', 'ao', 'shadowHigh', 'msaa']) applySetting(k);
+const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; audio.setPaused(p); });
+for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeCount', 'renderScale', 'ao', 'shadowHigh', 'msaa', 'volMaster']) applySetting(k);
 
 // --- Boucle principale ---
 const clock = new THREE.Clock();
@@ -1235,6 +1263,11 @@ function loop() {
     updateCamera(dt);
     updateCursor();
     updateHUD(dt);
+    audio.update(dt, {
+      car, fire, convoy, brigade, heli,
+      canadairs: [canadair, canadair2, canadairAI],
+      ambiance: settings.ambiance,
+    });
 
     // Le soleil et le ciel suivent la voiture pour des ombres toujours nettes
     sun.position.set(car.pos.x + sunOff.x, car.pos.y + sunOff.y, car.pos.z + sunOff.z);

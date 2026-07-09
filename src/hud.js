@@ -3,10 +3,11 @@
 // feu) et le panneau des commandes contextuelles, masquable avec H et animé.
 // Tout est en DOM/SVG : aucun coût côté rendu three.js.
 
-const MAX_KMH = 120;
 const SWEEP = 240;       // amplitude de l'aiguille (degrés)
 const A0 = -SWEEP / 2;   // angle du zéro
 const CX = 90, CY = 96, R = 74;
+
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 function svgEl(tag, attrs, parent) {
@@ -16,9 +17,13 @@ function svgEl(tag, attrs, parent) {
   return e;
 }
 
-// Point sur le cadran du compteur : angle en degrés depuis le zéro
-function pt(v, r) {
-  const a = ((A0 + (v / MAX_KMH) * SWEEP) * Math.PI) / 180;
+// Angle (deg) de l'aiguille pour une valeur v sur un cadran [0..max]
+function needleAngle(v, max) {
+  return A0 + (clamp(v, 0, max) / max) * SWEEP;
+}
+// Point sur le cadran (tracé des arcs et graduations)
+function ptOn(v, max, r) {
+  const a = (needleAngle(v, max) * Math.PI) / 180;
   return [CX + r * Math.sin(a), CY - r * Math.cos(a)];
 }
 
@@ -31,91 +36,89 @@ function bearingDeg(dx, dz, camYaw) {
   return (Math.atan2(rgt, f) * 180) / Math.PI;
 }
 
-// Compteur « poids-lourd pompier » : cerclage chromé vissé, liseré rouge de
-// service, échelle à double zone (ambre puis rouge), aiguille orange à
-// contrepoids, afficheur ambre d'ordinateur de bord, cartouche « POMPIERS ».
-function buildSpeedo() {
-  const svg = svgEl('svg', { viewBox: '0 0 180 184', width: 190, height: 194 });
+// Cadran analogique réaliste de poids-lourd : cerclage graphite, cadran noir
+// rétroéclairé, zone rouge, graduations blanches, aiguille orange, afficheur
+// central. Générique (compteur de vitesse ET compte-tours) - `id` unique pour
+// que les dégradés SVG des deux jauges ne se marchent pas dessus.
+function buildGauge({ id, max, major, minor, redFrom, sub }) {
+  const svg = svgEl('svg', { viewBox: '0 0 180 184', class: 'gauge-svg' });
   const defs = svgEl('defs', {}, svg);
-  // Laiton brossé (cerclage), cadran brun profond : instruments 70s
-  const bezel = svgEl('linearGradient', { id: 'bezel', x1: 0, y1: 0, x2: 1, y2: 1 }, defs);
-  svgEl('stop', { offset: 0, 'stop-color': '#d4b585' }, bezel);
-  svgEl('stop', { offset: 0.45, 'stop-color': '#6b4f37' }, bezel);
-  svgEl('stop', { offset: 0.55, 'stop-color': '#7a5c40' }, bezel);
-  svgEl('stop', { offset: 1, 'stop-color': '#b8956a' }, bezel);
-  const face = svgEl('radialGradient', { id: 'face', cx: 0.5, cy: 0.4, r: 0.75 }, defs);
-  svgEl('stop', { offset: 0, 'stop-color': '#3d2e1f' }, face);
-  svgEl('stop', { offset: 0.72, 'stop-color': '#241a10' }, face);
-  svgEl('stop', { offset: 1, 'stop-color': '#170f08' }, face);
-  const glass = svgEl('linearGradient', { id: 'glass', x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
-  svgEl('stop', { offset: 0, 'stop-color': '#ffffff', 'stop-opacity': 0.18 }, glass);
+  // Cerclage graphite (métal sombre), reflet en haut
+  const bez = svgEl('linearGradient', { id: id + 'Bez', x1: 0, y1: 0, x2: 0.5, y2: 1 }, defs);
+  svgEl('stop', { offset: 0, 'stop-color': '#6e757c' }, bez);
+  svgEl('stop', { offset: 0.5, 'stop-color': '#31363c' }, bez);
+  svgEl('stop', { offset: 1, 'stop-color': '#14171a' }, bez);
+  // Cadran noir profond
+  const face = svgEl('radialGradient', { id: id + 'Face', cx: 0.5, cy: 0.4, r: 0.85 }, defs);
+  svgEl('stop', { offset: 0, 'stop-color': '#2a2f35' }, face);
+  svgEl('stop', { offset: 0.7, 'stop-color': '#14171b' }, face);
+  svgEl('stop', { offset: 1, 'stop-color': '#0a0c0e' }, face);
+  // Rétroéclairage chaud diffus près de l'échelle
+  const glow = svgEl('radialGradient', { id: id + 'Glow', cx: 0.5, cy: 0.5, r: 0.5 }, defs);
+  svgEl('stop', { offset: 0.62, 'stop-color': 'rgba(255,190,110,0)' }, glow);
+  svgEl('stop', { offset: 0.92, 'stop-color': 'rgba(255,190,110,0.16)' }, glow);
+  svgEl('stop', { offset: 1, 'stop-color': 'rgba(255,190,110,0)' }, glow);
+  const glass = svgEl('linearGradient', { id: id + 'Glass', x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+  svgEl('stop', { offset: 0, 'stop-color': '#ffffff', 'stop-opacity': 0.16 }, glass);
   svgEl('stop', { offset: 1, 'stop-color': '#ffffff', 'stop-opacity': 0 }, glass);
-  const clip = svgEl('clipPath', { id: 'faceClip' }, defs);
+  const clip = svgEl('clipPath', { id: id + 'Clip' }, defs);
   svgEl('circle', { cx: CX, cy: CY, r: R + 4 }, clip);
 
-  // Housing : anneau laiton, liseré rouge « service », lèvre d'ombre, cadran
-  svgEl('circle', { cx: CX, cy: CY, r: R + 11, fill: 'url(#bezel)' }, svg);
-  svgEl('circle', { cx: CX, cy: CY, r: R + 6.5, fill: 'none', stroke: '#b5432e', 'stroke-width': 1.6 }, svg);
-  svgEl('circle', { cx: CX, cy: CY, r: R + 5, fill: '#170f08' }, svg);
-  svgEl('circle', { cx: CX, cy: CY, r: R + 3, fill: 'url(#face)' }, svg);
-  // Vis de fixation du cerclage (aux 4 diagonales)
-  for (const a of [45, 135, 225, 315]) {
-    const rad = (a * Math.PI) / 180;
-    const sx = CX + Math.cos(rad) * (R + 8), sy = CY + Math.sin(rad) * (R + 8);
-    svgEl('circle', { cx: sx, cy: sy, r: 2.6, fill: '#33261a', stroke: '#e4cba0', 'stroke-width': 0.8 }, svg);
-    svgEl('line', {
-      x1: sx - 1.7, y1: sy, x2: sx + 1.7, y2: sy,
-      stroke: '#c9ab7f', 'stroke-width': 0.8, transform: `rotate(${a} ${sx} ${sy})`,
-    }, svg);
+  // Boîtier
+  svgEl('circle', { cx: CX, cy: CY, r: R + 12, fill: `url(#${id}Bez)` }, svg);
+  svgEl('circle', { cx: CX, cy: CY, r: R + 5.5, fill: 'none', stroke: '#0b0d0f', 'stroke-width': 2 }, svg);
+  svgEl('circle', { cx: CX, cy: CY, r: R + 4, fill: `url(#${id}Face)` }, svg);
+  svgEl('circle', { cx: CX, cy: CY, r: R + 4, fill: `url(#${id}Glow)` }, svg);
+
+  // Zone rouge (redFrom → max)
+  if (redFrom != null) {
+    const [rx, ry] = ptOn(redFrom, max, R);
+    const [bx, by] = ptOn(max, max, R);
+    const large = ((max - redFrom) / max) * SWEEP > 180 ? 1 : 0;
+    svgEl('path', { d: `M ${rx} ${ry} A ${R} ${R} 0 ${large} 1 ${bx} ${by}`, fill: 'none', stroke: '#c2352a', 'stroke-width': 5 }, svg);
   }
 
-  // Échelle : fond sombre, secteur ambre (80–100) puis rouge (100–120)
-  const [ax, ay] = pt(0, R);
-  const [bx, by] = pt(MAX_KMH, R);
-  svgEl('path', { d: `M ${ax} ${ay} A ${R} ${R} 0 1 1 ${bx} ${by}`, fill: 'none', stroke: '#4a3826', 'stroke-width': 9 }, svg);
-  const [wx, wy] = pt(80, R);
-  const [rx, ry] = pt(100, R);
-  svgEl('path', { d: `M ${wx} ${wy} A ${R} ${R} 0 0 1 ${rx} ${ry}`, fill: 'none', stroke: '#d99413', 'stroke-width': 9 }, svg);
-  svgEl('path', { d: `M ${rx} ${ry} A ${R} ${R} 0 0 1 ${bx} ${by}`, fill: 'none', stroke: '#c0492f', 'stroke-width': 9 }, svg);
-
-  // Graduations : majeures tous les 20 (chiffrées), mineures tous les 10
-  for (let v = 0; v <= MAX_KMH; v += 10) {
-    const major = v % 20 === 0;
-    const [x1, y1] = pt(v, major ? 59 : 65);
-    const [x2, y2] = pt(v, 71);
-    svgEl('line', { x1, y1, x2, y2, stroke: major ? '#f3e7cd' : '#8a7050', 'stroke-width': major ? 2.6 : 1.3 }, svg);
-    if (major) {
-      const [tx, ty] = pt(v, 46);
+  // Graduations mineures + majeures chiffrées
+  for (let v = 0; v <= max + 1e-6; v += minor) {
+    const isMajor = Math.abs(v / major - Math.round(v / major)) < 1e-6;
+    const inRed = redFrom != null && v >= redFrom - 1e-6;
+    const [x1, y1] = ptOn(v, max, isMajor ? 60 : 65);
+    const [x2, y2] = ptOn(v, max, 71);
+    svgEl('line', {
+      x1, y1, x2, y2,
+      stroke: inRed ? '#ff6a52' : isMajor ? '#eef2f5' : '#8b949c',
+      'stroke-width': isMajor ? 2.6 : 1.2,
+    }, svg);
+    if (isMajor) {
+      const [tx, ty] = ptOn(v, max, 47);
       svgEl('text', {
-        x: tx, y: ty + 3.6, fill: '#e8d9b8', 'font-size': 11.5, 'font-weight': 700,
+        x: tx, y: ty + 3.6, fill: inRed ? '#ff8b76' : '#dfe6ec', 'font-size': 11, 'font-weight': 700,
         'text-anchor': 'middle', 'font-family': 'Segoe UI, system-ui, sans-serif',
-      }, svg).textContent = v;
+      }, svg).textContent = Math.round(v);
     }
   }
 
-  // Afficheur ambre (fenêtre encastrée) + unité
-  svgEl('rect', { x: CX - 26, y: 116, width: 52, height: 22, rx: 4, fill: '#1a120b', stroke: '#4a3826', 'stroke-width': 1 }, svg);
+  // Afficheur central (vitesse chiffrée ou rapport engagé) + sous-titre
   const digital = svgEl('text', {
-    x: CX, y: 132, fill: '#ffb340', 'font-size': 17, 'font-weight': 700,
+    x: CX, y: 128, fill: '#ffce7a', 'font-size': 18, 'font-weight': 700,
     'text-anchor': 'middle', 'font-family': 'Consolas, monospace',
   }, svg);
-  digital.textContent = '0';
   svgEl('text', {
-    x: CX, y: 149, fill: '#9b8264', 'font-size': 9, 'letter-spacing': 1,
+    x: CX, y: 145, fill: '#93a0a8', 'font-size': 8.5, 'letter-spacing': 1,
     'text-anchor': 'middle', 'font-family': 'Segoe UI, system-ui, sans-serif',
-  }, svg).textContent = 'km/h';
+  }, svg).textContent = sub;
 
-  // Aiguille orange à contrepoids + moyeu laiton
+  // Aiguille orange + moyeu chromé
   const needle = svgEl('g', { transform: `translate(${CX},${CY}) rotate(${A0})` }, svg);
-  svgEl('polygon', { points: '0,12 3.4,4 -3.4,4', fill: '#8f2f1c' }, needle);         // contrepoids
-  svgEl('polygon', { points: '0,-58 2.8,6 -2.8,6', fill: '#ff7a1a' }, needle);        // aiguille
-  svgEl('circle', { cx: 0, cy: 0, r: 6.5, fill: '#241a10', stroke: '#8a7050', 'stroke-width': 1.6 }, needle);
-  svgEl('circle', { cx: 0, cy: 0, r: 2.4, fill: '#d9c39d' }, needle);
+  svgEl('polygon', { points: '0,12 3.2,4 -3.2,4', fill: '#7a1e12' }, needle);
+  svgEl('polygon', { points: '0,-58 2.7,6 -2.7,6', fill: '#ff5a2a' }, needle);
+  svgEl('circle', { cx: 0, cy: 0, r: 6.5, fill: '#1b1e22', stroke: '#5a636b', 'stroke-width': 1.5 }, needle);
+  svgEl('circle', { cx: 0, cy: 0, r: 2.2, fill: '#c7ced4' }, needle);
 
-  // Reflet de verre (au-dessus de tout, clippé sur la face)
+  // Reflet de verre
   svgEl('ellipse', {
-    cx: CX, cy: CY - 26, rx: 60, ry: 38, fill: 'url(#glass)',
-    'clip-path': 'url(#faceClip)', 'pointer-events': 'none',
+    cx: CX, cy: CY - 26, rx: 60, ry: 38, fill: `url(#${id}Glass)`,
+    'clip-path': `url(#${id}Clip)`, 'pointer-events': 'none',
   }, svg);
 
   return { svg, needle, digital };
@@ -171,46 +174,35 @@ function buildCompass() {
   return { svg, windRot, fireRot, fireArm };
 }
 
-// Talkie-walkie (bas-gauche) : combiné toujours visible qui « émet » quand on
-// appelle des renforts - antenne à ondes animées, LED d'émission, bulle message.
+// Talkie-walkie (bas-gauche), en HTML : combiné PORTATIF vertical - antenne
+// coudée sur le dessus, LED d'émission, haut-parleur rond, écran phosphore qui
+// affiche les commandes de l'unité (les lignes clignotent à l'appui), et un
+// clavier factice sous l'écran. Renvoie { root, screenRows, screenMsg }.
 function buildRadio() {
-  const svg = svgEl('svg', { viewBox: '0 0 60 124', width: 54, height: 112, class: 'radio-svg' });
-  // Antenne + tige + embout
-  svgEl('rect', { x: 13, y: 16, width: 6, height: 12, rx: 2, fill: '#2a2f38' }, svg);
-  svgEl('line', { x1: 16, y1: 18, x2: 16, y2: 4, stroke: '#5a626d', 'stroke-width': 2.6, 'stroke-linecap': 'round' }, svg);
-  svgEl('circle', { cx: 16, cy: 4, r: 2.6, fill: '#8a929c' }, svg);
-  // Ondes radio près de l'embout (animées seulement en émission)
-  const tipX = 16, tipY = 5;
-  const arc = (r, cls) => {
-    const a0 = -75 * Math.PI / 180, a1 = 15 * Math.PI / 180;
-    const x0 = (tipX + r * Math.cos(a0)).toFixed(1), y0 = (tipY + r * Math.sin(a0)).toFixed(1);
-    const x1 = (tipX + r * Math.cos(a1)).toFixed(1), y1 = (tipY + r * Math.sin(a1)).toFixed(1);
-    svgEl('path', {
-      d: `M ${x0} ${y0} A ${r} ${r} 0 0 1 ${x1} ${y1}`,
-      fill: 'none', stroke: '#7fe0ff', 'stroke-width': 2, 'stroke-linecap': 'round', class: cls,
-    }, svg);
+  const root = document.createElement('div');
+  root.className = 'radio';
+  // Boutons factices du clavier (3×2) : purement décoratifs
+  const pad = Array.from({ length: 6 }, () => '<span class="pad-btn"></span>').join('');
+  root.innerHTML = `
+    <div class="radio-antenna"></div>
+    <div class="radio-body">
+      <div class="radio-top">
+        <span class="radio-speaker"></span>
+        <span class="radio-led" title="Émission"></span>
+      </div>
+      <div class="radio-screen">
+        <div class="rs-head"><span>UNITÉ</span><span class="rs-ch">CH18</span></div>
+        <div class="rs-rows"></div>
+        <div class="rs-msg"></div>
+        <div class="rs-scan"></div>
+      </div>
+      <div class="radio-pad">${pad}</div>
+    </div>`;
+  return {
+    root,
+    screenRows: root.querySelector('.rs-rows'),
+    screenMsg: root.querySelector('.rs-msg'),
   };
-  arc(7, 'wave w1');
-  arc(11, 'wave w2');
-  arc(15, 'wave w3');
-  // Corps
-  svgEl('rect', { x: 8, y: 26, width: 44, height: 92, rx: 8, fill: '#1b1f26', stroke: '#353c46', 'stroke-width': 1.5 }, svg);
-  svgEl('rect', { x: 4, y: 46, width: 5, height: 22, rx: 2, fill: '#2a2f38' }, svg); // bouton PTT latéral
-  // LED d'émission
-  svgEl('circle', { cx: 43, cy: 35, r: 3.2, class: 'txled' }, svg);
-  // Haut-parleur (grille de points)
-  for (let r = 0; r < 3; r++) {
-    for (let c = 0; c < 4; c++) {
-      svgEl('circle', { cx: 20 + c * 6.5, cy: 40 + r * 6, r: 1.6, fill: '#39404a' }, svg);
-    }
-  }
-  // Écran vert + reflet
-  svgEl('rect', { x: 15, y: 66, width: 30, height: 20, rx: 3, fill: '#0f2016', stroke: '#2b3b30', 'stroke-width': 1 }, svg);
-  svgEl('rect', { x: 17, y: 68, width: 26, height: 5, rx: 2, fill: '#1f3a29' }, svg);
-  // Boutons du bas
-  svgEl('circle', { cx: 22, cy: 100, r: 4, fill: '#2a2f38' }, svg);
-  svgEl('circle', { cx: 38, cy: 100, r: 4, fill: '#2a2f38' }, svg);
-  return svg;
 }
 
 const WIND_LABELS = ['faible', 'modéré', 'fort'];
@@ -232,6 +224,20 @@ const ICON = {
     <rect x="6.5" y="16.2" width="10" height="1.5" rx="0.75"/></svg>`,
   bolt: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
     <path d="M13.5 2 L5.5 13.5 h4.4 L8.5 22 l8.2 -11.8 h-4.6 L14.8 2 Z"/></svg>`,
+  // Gyrophare : dôme sur socle + éclats latéraux
+  gyro: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+    <rect x="5" y="17" width="14" height="3" rx="1.2"/>
+    <path d="M8 17 v-1.5 a4 4 0 0 1 8 0 V17 Z"/>
+    <rect x="11" y="6" width="2" height="4" rx="1"/>
+    <path d="M4.5 10 l2.6 1.1 M19.5 10 l-2.6 1.1 M12 3.2 v1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`,
+  // Sirène : pavillon de haut-parleur + ondes sonores
+  siren: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+    <path d="M3 9.5 h3.5 L11 5.5 v13 L6.5 14.5 H3 Z"/>
+    <path d="M14 8.5 a5 5 0 0 1 0 7 M16.6 6 a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  // Phares : optique + faisceau
+  lights: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+    <path d="M4 5.5 a6.5 6.5 0 0 1 0 13 h2.5 a6.5 6.5 0 0 0 0 -13 Z"/>
+    <path d="M13 8 h5 M13 12 h6.2 M13 16 h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
 };
 
 // Barre d'outils du poste de commandement (vue aérienne) : touches 1-4
@@ -244,28 +250,32 @@ const TOOLS = [
 
 export class Hud {
   constructor() {
-    // --- Combiné de bord : compteur | témoins & odomètre ---
+    // --- Tableau de bord CCF : compteur de vitesse (gauche) · console centrale
+    // (odomètre + interrupteurs enclenchables + témoin feu) · compte-tours
+    // (droite). Look de vraie planche de bord : cadrans noirs rétroéclairés. ---
     const dash = document.getElementById('dash');
     this.dash = dash;
-    const spd = buildSpeedo();
-    this.needle = spd.needle;
-    this.digital = spd.digital;
-    dash.appendChild(spd.svg);
 
-    const side = document.createElement('div');
-    side.id = 'dashSide';
-    side.innerHTML = `
-      <div id="lamps">
-        <div class="lamp beacon" title="Gyrophares"></div>
-        <div class="lamp fire" title="Feu actif"></div>
-      </div>
-      <div id="odo"></div>
-      <div id="odoLabel">km</div>`;
-    dash.appendChild(side);
-    this.lampBeacon = side.querySelector('.lamp.beacon');
-    this.lampFire = side.querySelector('.lamp.fire');
+    // Compteur de vitesse
+    const spd = buildGauge({ id: 'spd', max: 120, major: 20, minor: 10, redFrom: 100, sub: 'km/h' });
+    this.speedNeedle = spd.needle;
+    this.speedDigital = spd.digital;
+    const spdWrap = document.createElement('div');
+    spdWrap.className = 'gauge';
+    spdWrap.appendChild(spd.svg);
+    dash.appendChild(spdWrap);
 
-    this.odo = side.querySelector('#odo');
+    // Console centrale
+    const center = document.createElement('div');
+    center.id = 'dashCenter';
+    dash.appendChild(center);
+
+    // Odomètre à rouleaux (distance totale)
+    const odoWrap = document.createElement('div');
+    odoWrap.id = 'odoWrap';
+    odoWrap.innerHTML = '<div id="odo"></div><div id="odoLabel">km · total</div>';
+    center.appendChild(odoWrap);
+    this.odo = odoWrap.querySelector('#odo');
     this.odoCells = [];
     for (let i = 0; i < 5; i++) {
       const c = document.createElement('span');
@@ -275,6 +285,40 @@ export class Hud {
       this.odoCells.push(c);
     }
     this._odoStr = '';
+
+    // Interrupteurs enclenchables : gyro (G), sirène (N), phares (L). Ils
+    // s'illuminent quand actifs ; la sirène se grise sans les gyros.
+    const switches = document.createElement('div');
+    switches.id = 'dashSwitches';
+    const mkSwitch = (cls, key, icon, title) => {
+      const el = document.createElement('div');
+      el.className = `sw ${cls}`;
+      el.title = title;
+      el.innerHTML = `<span class="sw-icon">${icon}</span><span class="sw-key">${key}</span>`;
+      switches.appendChild(el);
+      return el;
+    };
+    this.swGyro = mkSwitch('gyro', 'G', ICON.gyro, 'Gyrophares');
+    this.swSiren = mkSwitch('siren', 'N', ICON.siren, 'Sirène deux-tons (gyros requis)');
+    this.swLights = mkSwitch('lights', 'L', ICON.lights, 'Phares');
+    center.appendChild(switches);
+
+    // Témoin feu de la planche de bord
+    const warn = document.createElement('div');
+    warn.id = 'dashWarn';
+    warn.innerHTML = '<span class="lamp fire" title="Feu actif"></span><span class="warn-lbl">FEU</span>';
+    center.appendChild(warn);
+    this.lampFire = warn.querySelector('.lamp.fire');
+
+    // Compte-tours (rapport engagé au centre)
+    const tac = buildGauge({ id: 'tac', max: 4, major: 1, minor: 0.5, redFrom: 3, sub: 'tr/min ×1000' });
+    this.tachNeedle = tac.needle;
+    this.tachDigital = tac.digital;
+    const tacWrap = document.createElement('div');
+    tacWrap.className = 'gauge';
+    tacWrap.appendChild(tac.svg);
+    dash.appendChild(tacWrap);
+    this._tachShown = 0.12;
 
     // --- Compas dédié (vent + feu) ---
     const comp = document.getElementById('compass');
@@ -293,14 +337,23 @@ export class Hud {
     this.fireTxt = info.querySelector('#fireTxt');
     this.fireLine = info.querySelector('.cinfo.firel');
 
-    // --- Talkie-walkie (bas-gauche) ---
+    // Badge « vue carte » (touche V) posé sous le compas
+    this.mapKey = document.createElement('div');
+    this.mapKey.id = 'mapKey';
+    this.mapKey.innerHTML = `<kbd>V</kbd><span>vue tactique</span>`;
+    comp.appendChild(this.mapKey);
+
+    // --- Talkie-walkie (bas-gauche) : combiné agrandi dont l'ÉCRAN affiche les
+    // commandes de l'unité (appel/renvoi, déplacement des renforts, renfort
+    // global). Chaque ligne clignote quand on presse sa touche. ---
     const radio = document.getElementById('radio');
-    radio.appendChild(buildRadio());
-    this.radioMsg = document.createElement('div');
-    this.radioMsg.className = 'radio-msg';
-    radio.appendChild(this.radioMsg);
+    const rb = buildRadio();
+    radio.appendChild(rb.root);
+    this.radioRows = rb.screenRows;   // lignes de commande sur l'écran
+    this.radioMsg = rb.screenMsg;     // ligne de message transitoire
     this.radio = radio;
     this._radioT = 0;
+    this._radioKeysKey = '';
 
     // --- Barre d'outils RTS (visible seulement en vue aérienne) ---
     this.toolbar = document.getElementById('toolbar');
@@ -338,8 +391,9 @@ export class Hud {
     this._radioT = setTimeout(() => this.radio.classList.remove('tx'), 3500);
   }
 
-  // Liste des commandes selon le contexte : seules celles qui ont un sens à
-  // cet instant apparaissent (vue aérienne, renfort tenu, visée…)
+  // Panneau de droite : les actions de PILOTAGE (conduite, caméra, lance). Les
+  // bascules du véhicule sont sur le tableau de bord, les ordres à l'unité sur
+  // le talkie, la vue carte sur le compas, le menu sur l'engrenage.
   _rows(s) {
     if (s.commandMode) {
       const r = [['1-4', 'choisir un outil']];
@@ -360,11 +414,10 @@ export class Hud {
         r.push(['Clic D', 'foudre → départ de feu']);
       }
       r.push(
+        ['F', 'départ de feu (test)'],
         ['Clic G glissé', 'déplacer la vue'],
         ['Molette', 'zoom'],
         ['Molette clic / Ctrl+clic', 'annuler'],
-        ['Échap', 'menu pause'],
-        ['V', 'quitter la vue aérienne'],
       );
       return r;
     }
@@ -376,35 +429,63 @@ export class Hud {
       ['Clic D (tenir)', 'viser la lance'],
     ];
     if (s.aiming) r.push(['Clic G', 'arroser']);
-    r.push(['G', 'gyrophares']);
-    r.push(['L', 'phares']);
-    r.push(['C', s.convoyActive ? 'renvoyer les renforts' : 'appeler les renforts']);
-    if (s.convoyActive && s.escortHeld) {
-      r.push(
-        ['Clic G', 'y aller'],
-        ['Clic D', 'arroser ce point'],
-        ['T', 'lance on/off'],
-        ['X', 'mode autonome'],
-        ['R', 'rappel au convoi'],
-      );
-    } else if (s.convoyActive) {
-      r.push(['A / E (tenir)', 'commander un renfort']);
-      r.push(['W (tenir)', 'commander toute l\'unité']);
-    }
-    r.push(['B', 'renfort global'], ['V', 'vue Canadair']);
-    // R fait « rappel » quand on tient A/E : « retour au chemin » ne s'affiche
-    // que hors de ce contexte, sinon le même raccourci apparaîtrait deux fois
+    // R fait « rappel » quand on tient A/E (montré sur le talkie) ; sinon il
+    // remet le camion sur le chemin
     if (!(s.convoyActive && s.escortHeld)) r.push(['R', 'retour au chemin']);
-    r.push(['F', 'départ de feu (test)'], ['Échap', 'menu pause'], ['H', 'masquer les commandes']);
+    r.push(['H', 'masquer les commandes']);
     return r;
   }
 
+  // Écran du talkie : commandes de l'UNITÉ (contextuelles). Chaque ligne porte
+  // son ou ses code(s) physique(s) pour clignoter à l'appui. C appelle/renvoie ;
+  // renfort tenu (A/E/W) → ses ordres ; sinon comment tenir un renfort.
+  _unitRows(s) {
+    const r = [{ k: 'C', l: s.convoyActive ? "renvoyer l'unité" : "appeler l'unité", c: ['KeyC'] }];
+    if (s.convoyActive && s.escortHeld) {
+      r.push(
+        { k: 'clic G', l: 'y aller', c: [] },
+        { k: 'clic D', l: 'arroser', c: [] },
+        { k: 'T', l: 'lance', c: ['KeyT'] },
+        { k: 'X', l: 'autonome', c: ['KeyX'] },
+        { k: 'R', l: 'rappel', c: ['KeyR'] },
+      );
+    } else if (s.convoyActive) {
+      r.push(
+        { k: 'A / E', l: 'tenir : 1 renfort', c: ['KeyQ', 'KeyE'] },
+        { k: 'W', l: "tenir : toute l'unité", c: ['KeyZ'] },
+      );
+    }
+    r.push({ k: 'B', l: s.brigadeActive ? 'renforts déployés' : 'renfort global', c: ['KeyB'] });
+    return r;
+  }
+
+  // Fait clignoter la (les) ligne(s) du talkie correspondant à un code touche
+  // physique - appelé par main.js à chaque appui utile.
+  flashUnitKey(code) {
+    if (!this.radioRows) return;
+    const rows = this.radioRows.querySelectorAll(`.rk-row[data-codes~="${code}"]`);
+    rows.forEach((row) => {
+      row.classList.remove('flash');
+      void row.offsetWidth; // relance l'animation même sur appuis rapprochés
+      row.classList.add('flash');
+    });
+  }
+
   update(dt, s) {
-    // Aiguille lissée (une vraie aiguille a de l'inertie)
+    // Compteur de vitesse : aiguille lissée (inertie) + rappel chiffré
     this._shown += (s.kmh - this._shown) * Math.min(1, dt * 8);
-    const v = Math.min(MAX_KMH, Math.max(0, this._shown));
-    this.needle.setAttribute('transform', `translate(${CX},${CY}) rotate(${(A0 + (v / MAX_KMH) * SWEEP).toFixed(2)})`);
-    this.digital.textContent = Math.round(s.kmh);
+    this.speedNeedle.setAttribute('transform',
+      `translate(${CX},${CY}) rotate(${needleAngle(this._shown, 120).toFixed(2)})`);
+    this.speedDigital.textContent = Math.round(s.kmh);
+
+    // Compte-tours : régime (0..~1,1) et rapport viennent de la boîte
+    // AUTOMATIQUE du camion - source unique, partagée avec le son moteur.
+    // Cadran 0..4 (×1000 tr/min) : régime normalisé × 4.
+    const rpm = s.rpm != null ? s.rpm : 0.12;
+    this._tachShown += (rpm - this._tachShown) * Math.min(1, dt * 8);
+    this.tachNeedle.setAttribute('transform',
+      `translate(${CX},${CY}) rotate(${needleAngle(this._tachShown * 4, 4).toFixed(2)})`);
+    this.tachDigital.textContent = s.kmh < 2 ? 'N' : String((s.gear || 0) + 1);
 
     // Odomètre : "0012.3" - on ne touche au DOM que si un rouleau tourne
     const str = Math.min(9999.9, s.km).toFixed(1).padStart(6, '0');
@@ -414,7 +495,12 @@ export class Hud {
       for (let i = 0; i < 5; i++) this.odoCells[i].textContent = digits[i];
     }
 
-    this.lampBeacon.classList.toggle('on', !!s.beacons);
+    // Interrupteurs de bord (état allumé) : gyro, sirène (grisée sans gyros),
+    // phares. Le témoin de feu reste dans le bandeau latéral.
+    this.swGyro.classList.toggle('on', !!s.beacons);
+    this.swSiren.classList.toggle('on', !!s.siren);
+    this.swSiren.classList.toggle('disabled', !s.beacons);
+    this.swLights.classList.toggle('on', !!s.lights);
     this.lampFire.classList.toggle('on', !!s.fire);
 
     // Vue aérienne : le combiné s'escamote, la barre d'outils monte
@@ -424,6 +510,22 @@ export class Hud {
       for (let i = 0; i < this.toolSlots.length; i++) {
         this.toolSlots[i].classList.toggle('active', s.tool === i + 1);
       }
+    }
+
+    // Badge « vue tactique » : bascule le libellé selon l'état
+    this.mapKey.classList.toggle('active', !!s.commandMode);
+    this.mapKey.querySelector('span').textContent = s.commandMode ? 'quitter la vue' : 'vue tactique';
+
+    // Écran du talkie : lignes de commande de l'unité (reconstruites au besoin).
+    // On ne les régénère que si le contenu change, pour ne pas casser un
+    // clignotement en cours.
+    const urows = this._unitRows(s);
+    const ukey = urows.map((r) => r.k + r.l).join('|');
+    if (ukey !== this._radioKeysKey) {
+      this._radioKeysKey = ukey;
+      this.radioRows.innerHTML = urows
+        .map((o) => `<div class="rk-row" data-codes="${o.c.join(' ')}"><span class="rk-key">${o.k}</span><span class="rk-lbl">${o.l}</span></div>`)
+        .join('');
     }
 
     // Compas : flèche de vent (force → longueur), marqueur de feu sur l'anneau

@@ -11,7 +11,7 @@ export function setNightLights(v) { NIGHT = v; }
 // Physique arcade : vitesse 2D avant/latéral, braquage modèle bicyclette.
 const ACCEL = 22;
 const BRAKE = 34;
-const MAX_SPEED = 32;         // ~115 km/h
+const MAX_SPEED = 38;         // asymptote ; pointe réelle ~80 km/h (frein aéro)
 const DRAG = 0.4;
 const WHEELBASE = 3.7;
 const STEER_MAX = 0.52;
@@ -22,6 +22,13 @@ const GRAVITY = 16;
 const GRIP_TRAIL = 7;
 const GRIP_GRASS = 4.5;
 const GRIP_HANDBRAKE = 2;
+
+// Boîte de vitesses AUTOMATIQUE : vitesse (m/s) atteinte au régime max de
+// chaque rapport. On passe au supérieur près de la zone rouge, on rétrograde
+// quand le régime retombe. Le dernier rapport dépasse un peu MAX_SPEED pour ne
+// pas taper la butée en pointe.
+const GEAR_VMAX = [7, 12.5, 19, 26, 34];
+const GEAR_IDLE = 0.12;   // régime de ralenti (0 = calé, 1 = zone rouge)
 
 // Suspension de caisse : ressort sous-amorti (ça tangue un peu puis se pose),
 // les roues suivent le sol exactement et absorbent le petit relief
@@ -602,6 +609,11 @@ export class Car {
     this.speed = 0;
     this.onTrail = true;
 
+    // Boîte automatique (source unique lue par le compte-tours et le son)
+    this.gear = 0;          // rapport engagé
+    this.rpm = GEAR_IDLE;   // régime normalisé (0..~1.1)
+    this._shiftT = 0;       // creux de couple pendant un passage de rapport
+
     this._n = new THREE.Vector3();
     this._slope = new THREE.Vector2();
     this._fwd3 = new THREE.Vector3();
@@ -629,6 +641,9 @@ export class Car {
     this.vel.set(0, 0);
     this.steer = 0;
     this.speed = 0;
+    this.gear = 0;
+    this.rpm = GEAR_IDLE;
+    this._shiftT = 0;
     this._suspY = this.pos.y;
     this._suspV = 0;
     this._pitch = 0;
@@ -705,8 +720,34 @@ export class Car {
       roll = 2.2;
     }
 
+    // --- Boîte AUTOMATIQUE : le régime suit la vitesse dans le rapport engagé ;
+    // montée près de la zone rouge, rétrogradage quand le régime retombe. Un
+    // bref creux de couple simule l'à-coup du passage. Le couple est faible au
+    // ralenti et en zone rouge, plein au milieu → l'accélération surge puis
+    // « lâche » à chaque rapport. this.rpm / this.gear pilotent le compte-tours
+    // et le son : une seule et même transmission. ---
+    const fwd = Math.max(0, vF);
+    let rev = fwd / GEAR_VMAX[this.gear];
+    if (input.throttle > 0 && this.gear < GEAR_VMAX.length - 1 && rev > 0.96) {
+      this.gear++;
+      this._shiftT = 0.22;
+      rev = fwd / GEAR_VMAX[this.gear];
+    } else if (this.gear > 0 && fwd / GEAR_VMAX[this.gear - 1] < 0.52) {
+      this.gear--;
+      rev = fwd / GEAR_VMAX[this.gear];
+    }
+    this._shiftT = Math.max(0, this._shiftT - dt);
+    rev = Math.min(1.1, rev);
+    this.rpm = Math.max(GEAR_IDLE, rev);
+    // Couple ≈ 1 en croisière (ne bride PAS la vitesse de pointe), léger creux
+    // au ralenti et en zone rouge, franchement coupé pendant le passage de
+    // rapport (c'est lui qui donne l'à-coup ressenti).
+    let torque = 0.92 + 0.5 * rev - 0.42 * rev * rev;
+    torque = Math.max(0.7, Math.min(1.12, torque));
+    if (this._shiftT > 0) torque *= 0.35;
+
     if (input.throttle > 0) {
-      vF += input.throttle * ACCEL * surfAccel * dt * (1 - Math.max(0, vF) / (MAX_SPEED * this.topSpeedMul));
+      vF += input.throttle * ACCEL * surfAccel * torque * dt * (1 - Math.max(0, vF) / (MAX_SPEED * this.topSpeedMul));
     } else if (input.throttle < 0) {
       if (vF > 1) vF -= BRAKE * dt;
       else vF += input.throttle * ACCEL * 0.5 * dt;
