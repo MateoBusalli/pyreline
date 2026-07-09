@@ -665,8 +665,10 @@ export class AudioSystem {
       this._engAccel += (clamp(rawA, -8, 8) - this._engAccel) * Math.min(1, dt * 3);
       const load = clamp(0.4 + this._engAccel * 0.22, 0.15, 1);
       // Régime normalisé (0..~1,1) issu de la transmission → fréquence
-      // d'allumage : ~30 Hz au ralenti, ~108 Hz en zone rouge
-      const rpm = s.car.rpm != null ? s.car.rpm : 0.16;
+      // d'allumage : ~30 Hz au ralenti, ~108 Hz en zone rouge. Le compte-tours
+      // affiche 0 à l'arrêt, mais le SON garde un plancher de ralenti pour que
+      // le moteur ne « meure » pas au point mort.
+      const rpm = Math.max(0.13, s.car.rpm != null ? s.car.rpm : 0);
       let ff = 26 + rpm * 82;
       // Ralenti vivant : le régime respire (marche aléatoire lissée), surtout
       // moteur au ralenti - à haut régime la combustion est trop rapide/régulière

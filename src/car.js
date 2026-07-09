@@ -28,7 +28,7 @@ const GRIP_HANDBRAKE = 2;
 // quand le régime retombe. Le dernier rapport dépasse un peu MAX_SPEED pour ne
 // pas taper la butée en pointe.
 const GEAR_VMAX = [7, 12.5, 19, 26, 34];
-const GEAR_IDLE = 0.12;   // régime de ralenti (0 = calé, 1 = zone rouge)
+const GEAR_IDLE = 0;      // régime affiché à l'arrêt : aiguille au repos (0)
 
 // Suspension de caisse : ressort sous-amorti (ça tangue un peu puis se pose),
 // les roues suivent le sol exactement et absorbent le petit relief

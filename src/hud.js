@@ -318,7 +318,7 @@ export class Hud {
     tacWrap.className = 'gauge';
     tacWrap.appendChild(tac.svg);
     dash.appendChild(tacWrap);
-    this._tachShown = 0.12;
+    this._tachShown = 0;
 
     // --- Compas dédié (vent + feu) ---
     const comp = document.getElementById('compass');
@@ -481,7 +481,7 @@ export class Hud {
     // Compte-tours : régime (0..~1,1) et rapport viennent de la boîte
     // AUTOMATIQUE du camion - source unique, partagée avec le son moteur.
     // Cadran 0..4 (×1000 tr/min) : régime normalisé × 4.
-    const rpm = s.rpm != null ? s.rpm : 0.12;
+    const rpm = s.rpm != null ? s.rpm : 0;
     this._tachShown += (rpm - this._tachShown) * Math.min(1, dt * 8);
     this.tachNeedle.setAttribute('transform',
       `translate(${CX},${CY}) rotate(${needleAngle(this._tachShown * 4, 4).toFixed(2)})`);

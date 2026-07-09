@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Car } from './car.js';
-import { wrapAngle, seekInput, avoidObstacles, firefightStep } from './ai.js';
+import { wrapAngle, seekInput, avoidObstacles, firefightStep, unstick } from './ai.js';
 
 // Convoi de renfort : deux camions identiques au joueur. Par défaut ils
 // suivent un RAIL invisible (la trajectoire réellement parcourue par le
@@ -241,6 +241,7 @@ export class Convoy {
         }
       }
       avoidObstacles(t, terrain, input); // contourne les arbres au lieu de taper
+      unstick(t, input, dt);             // dégagement si coincé (arbre / autre camion)
       t.update(dt, input, terrain);
     }
 

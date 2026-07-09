@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Car } from './car.js';
 import { jetElevation } from './water.js';
 import { roadCenterX } from './terrain.js';
-import { firefightStep, avoidObstacles, seekInput } from './ai.js';
+import { firefightStep, avoidObstacles, seekInput, unstick } from './ai.js';
 
 // Renfort global (touche B) : d'autres camions de pompiers, entièrement
 // autonomes - chacun choisit une cellule du front (réservation via cell.claim,
@@ -191,6 +191,7 @@ export class Brigade {
           || { throttle: t.speed > 0.5 ? -0.5 : 0, steer: 0, handbrake: false };
       }
       avoidObstacles(t, terrain, input);
+      unstick(t, input, dt); // dégagement si coincé (arbre / autre camion)
       t.update(dt, input, terrain);
 
       // Lance : visée balistique, tir une fois pointée (puis maintenu - le jet

@@ -70,7 +70,43 @@ export function avoidObstacles(t, terrain, input) {
     if (urgency > 0.55 && Math.abs(side) < rr * 0.7) brake = Math.max(brake, urgency);
   });
   if (steerPush !== 0) input.steer = Math.max(-1, Math.min(1, input.steer + steerPush));
-  if (brake > 0) input.throttle = Math.min(input.throttle, 0.6 - brake);
+  if (brake > 0) {
+    // Un camion « ghost » (IA) peut traverser les obstacles : on ne le freine
+    // donc jamais jusqu'à l'arrêt devant un arbre (il se figeait, à lutter
+    // entre le seek qui pousse dedans et l'évitement qui freine). Il garde de
+    // l'élan → il contourne, ou traverse en dernier recours. Le joueur, lui,
+    // freine pour de vrai.
+    if (t.ghost) input.throttle = Math.min(input.throttle, 0.9 - brake * 0.4);
+    else input.throttle = Math.min(input.throttle, 0.6 - brake);
+  }
+  return input;
+}
+
+// Anti-blocage générique : un camion IA qui VEUT avancer mais reste quasi à
+// l'arrêt trop longtemps (coincé contre un arbre ou un autre camion) déclenche
+// une courte manœuvre de dégagement - marche arrière + braquage franc, dont le
+// sens ALTERNE à chaque tentative pour ne pas se re-coincer à l'identique.
+// À appeler après avoidObstacles, avant t.update. Ne se déclenche jamais quand
+// le camion s'arrête volontairement (mise en station sur le feu : throttle ≤ 0).
+export function unstick(t, input, dt) {
+  if (t._escapeT > 0) {
+    t._escapeT -= dt;
+    input.throttle = -0.7;
+    input.steer = t._escapeDir;
+    input.handbrake = false;
+    return input;
+  }
+  if (input.throttle > 0.05 && t.speed < 1) {
+    t._stuckT = (t._stuckT || 0) + dt;
+    if (t._stuckT > 0.5) {
+      t._escapeSign = -(t._escapeSign || 1); // alterne -1 / +1
+      t._escapeDir = t._escapeSign;
+      t._escapeT = 0.6;
+      t._stuckT = 0;
+    }
+  } else {
+    t._stuckT = 0;
+  }
   return input;
 }
 
