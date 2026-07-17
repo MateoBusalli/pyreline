@@ -342,6 +342,7 @@ export class Hud {
     this.mapKey.id = 'mapKey';
     this.mapKey.innerHTML = `<kbd>V</kbd><span>vue tactique</span>`;
     comp.appendChild(this.mapKey);
+    this.mapKeySpan = this.mapKey.querySelector('span'); // pas de querySelector par frame
 
     // --- Talkie-walkie (bas-gauche) : combiné agrandi dont l'ÉCRAN affiche les
     // commandes de l'unité (appel/renvoi, déplacement des renforts, renfort
@@ -480,20 +481,30 @@ export class Hud {
   }
 
   update(dt, s) {
+    // Le DOM n'est touché QUE si la valeur affichée change : écrire le même
+    // textContent/transform 60 fois par seconde a un coût réel (style +
+    // layout), et à l'arrêt rien ne bouge sur le combiné.
+    const W = (key, el, val, attr) => {
+      if (this[key] === val) return;
+      this[key] = val;
+      if (attr) el.setAttribute(attr, val);
+      else el.textContent = val;
+    };
+
     // Compteur de vitesse : aiguille lissée (inertie) + rappel chiffré
     this._shown += (s.kmh - this._shown) * Math.min(1, dt * 8);
-    this.speedNeedle.setAttribute('transform',
-      `translate(${CX},${CY}) rotate(${needleAngle(this._shown, 120).toFixed(2)})`);
-    this.speedDigital.textContent = Math.round(s.kmh);
+    W('_wSpN', this.speedNeedle,
+      `translate(${CX},${CY}) rotate(${needleAngle(this._shown, 120).toFixed(2)})`, 'transform');
+    W('_wSpD', this.speedDigital, String(Math.round(s.kmh)));
 
     // Compte-tours : régime (0..~1,1) et rapport viennent de la boîte
     // AUTOMATIQUE du camion - source unique, partagée avec le son moteur.
     // Cadran 0..4 (×1000 tr/min) : régime normalisé × 4.
     const rpm = s.rpm != null ? s.rpm : 0;
     this._tachShown += (rpm - this._tachShown) * Math.min(1, dt * 8);
-    this.tachNeedle.setAttribute('transform',
-      `translate(${CX},${CY}) rotate(${needleAngle(this._tachShown * 4, 4).toFixed(2)})`);
-    this.tachDigital.textContent = s.kmh < 2 ? 'N' : String((s.gear || 0) + 1);
+    W('_wTaN', this.tachNeedle,
+      `translate(${CX},${CY}) rotate(${needleAngle(this._tachShown * 4, 4).toFixed(2)})`, 'transform');
+    W('_wTaD', this.tachDigital, s.kmh < 2 ? 'N' : String((s.gear || 0) + 1));
 
     // Odomètre : "0012.3" - on ne touche au DOM que si un rouleau tourne
     const str = Math.min(9999.9, s.km).toFixed(1).padStart(6, '0');

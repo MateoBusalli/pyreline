@@ -236,6 +236,17 @@ export class FireSystem {
     // Résumé pour le HUD et les IA (mis en cache à chaque frame)
     this.info = { burning: 0, dist: 0, dx: 0, dz: 1, cx: 0, cz: 0, nearby: 0, nearFuel: 0 };
 
+    // --- Multijoueur (voir net.js). 0 = solo : rien ne change. 1 = host :
+    // le CA tourne ici et chaque transition part en événement (onCA). 2 =
+    // client : le CA local est COUPÉ (spread, départs, extinctions), les
+    // transitions arrivent du host ; tout le visuel reste local, et l'eau
+    // du client remonte au host en événements 'dz' (_dzOut). ---
+    this.netMode = 0;
+    this.onCA = null;         // host : (type 'i'|'o', cellule) → outbox réseau
+    this.netSend = null;      // client : (evt, payload) → envoi au host
+    this._dzOut = new Map();  // client : "ix,iz" → eau accumulée à transmettre
+    this._nw = null;          // client : vent reçu du host (cible de lissage)
+
     // --- Flammes : billboards procéduraux (voir makeFlameMaterial). aDamp
     // fait fondre la flamme sous l'arrosage, aSeed décorrèle la turbulence. ---
     this.flames = [];           // { x, y, z, s, seed, cell, dead }
@@ -388,11 +399,23 @@ export class FireSystem {
   dig(x, z, last = null) {
     const ix = Math.floor(x / CELL);
     const iz = Math.floor(z / CELL);
+    const dug = [];
     if (last && Math.abs(ix - last.ix) === 1 && Math.abs(iz - last.iz) === 1) {
+      dug.push([ix, last.iz]);
       this._digCell(this._cellAt(ix, last.iz));
     }
+    dug.push([ix, iz]);
     this._digCell(this._cellAt(ix, iz));
+    // En réseau, la tranchée est diffusée telle quelle (liste de cellules,
+    // pont diagonal déjà résolu ici) : le host l'applique au CA, les autres
+    // clients l'appliquent en visuel
+    if (this.netMode !== 0 && this.netSend) this.netSend('dg', dug);
     return { ix, iz };
+  }
+
+  // Tranchée reçue du réseau : _digCell est idempotent et sans garde
+  netDig(cells) {
+    for (const [ix, iz] of cells) this._digCell(this._cellAt(ix, iz));
   }
 
   _digCell(c) {
@@ -416,7 +439,7 @@ export class FireSystem {
 
   // Noyage des braises (équipe au sol) : coupe la combustion lente autour du
   // point - les cellules sont purgées au prochain _updateSmolder
-  snuffAt(x, z, r) {
+  snuffAt(x, z, r, fromNet = false) {
     let n = 0;
     for (const c of this.smolder) {
       const dx = c.x - x;
@@ -425,6 +448,9 @@ export class FireSystem {
         c.smolder = 0;
         n++;
       }
+    }
+    if (!fromNet && this.netMode !== 0 && this.netSend) {
+      this.netSend('sn', [+x.toFixed(1), +z.toFixed(1), r]);
     }
     return n;
   }
@@ -456,8 +482,14 @@ export class FireSystem {
     return fuel;
   }
 
-  // Allume une cellule si elle peut brûler (touche F, ou braises futures)
+  // Allume une cellule si elle peut brûler (foudre, ou braises futures).
+  // Client réseau : l'allumage est une DEMANDE au host - l'événement 'i'
+  // reviendra par le flux normal si la cellule prend.
   ignite(x, z) {
+    if (this.netMode === 2) {
+      if (this.netSend) this.netSend('ig', [+x.toFixed(1), +z.toFixed(1)]);
+      return;
+    }
     const c = this._cellAt(Math.floor(x / CELL), Math.floor(z / CELL));
     if (c.st === 0 && c.fuel > 0.05) this._igniteCell(c);
   }
@@ -471,6 +503,20 @@ export class FireSystem {
   igniteControlled(x, z) {
     const ix = Math.floor(x / CELL);
     const iz = Math.floor(z / CELL);
+    // Client réseau : la chaîne de torche (et son pont diagonal) se calcule
+    // ICI - le host reçoit une liste de cellules explicites à allumer, avec
+    // les mêmes gardes st/fuel que le chemin local
+    if (this.netMode === 2) {
+      const cells = [];
+      const lastN = this._lastTorch;
+      if (lastN && Math.abs(ix - lastN.ix) === 1 && Math.abs(iz - lastN.iz) === 1) {
+        cells.push([ix, lastN.iz]);
+      }
+      cells.push([ix, iz]);
+      if (this.netSend) this.netSend('tc', cells);
+      this._lastTorch = { ix, iz }; // optimiste : le host confirme via 'i'
+      return;
+    }
     const c = this._cellAt(ix, iz);
     // Pont diagonal : la ligne doit rester 4-CONNEXE (une ligne 4-connexe
     // bloque toute propagation 8-voisins). Sans lui, deux gouttes en
@@ -482,6 +528,14 @@ export class FireSystem {
     }
     if (c.st === 0 && c.fuel > 0.05) this._igniteCell(c, 1);
     if (c.st !== 0) this._lastTorch = { ix, iz }; // maillon valable (en feu ou déjà brûlé)
+  }
+
+  // Torche d'un client, appliquée par le host (mêmes gardes que le local)
+  netTorch(cells) {
+    for (const [ix, iz] of cells) {
+      const c = this._cellAt(ix, iz);
+      if (c.st === 0 && c.fuel > 0.05) this._igniteCell(c, 1);
+    }
   }
 
   _igniteCell(c, ctrl = 0) {
@@ -505,6 +559,37 @@ export class FireSystem {
     // Les flammes visuelles ne sont PAS créées ici : _manageFlames les alloue aux
     // seules cellules proches du joueur (voir FLAME_DIST) et les libère quand on
     // s'éloigne → un foyer hors de vue ne coûte aucune flamme.
+    if (this.onCA) this.onCA('i', c); // host : diffusé aux clients
+  }
+
+  // Allumage reçu du host : mêmes effets visuels que _igniteCell, sans les
+  // gardes de simulation (le host a déjà tranché) ni la durée de vie (c'est
+  // l'événement 'o' qui éteindra la cellule)
+  netIgnite(ix, iz, ctrl) {
+    const c = this._cellAt(ix, iz);
+    if (c.st === 1) return;
+    c.st = 1;
+    c.ctrl = ctrl;
+    c.heat = 1;
+    c.life = 1e9;
+    this.active.add(c);
+    this.wetCells.delete(c);
+    this._wetDirty = true;
+    this.terrain.scorch(c.x, c.z, CELL * (ctrl ? 0.55 : 0.8));
+  }
+
+  // Extinction reçue du host (consumée ou noyée, il ne dit pas - `wet` porte
+  // l'humidité résiduelle : 0.8 pour une cellule noyée, ~0 pour une consumée)
+  netBurnOut(ix, iz, wet) {
+    const c = this._cellAt(ix, iz);
+    c.wet = wet;
+    if (c.st === 1) {
+      this._burnOut(c);
+    } else if (c.st === 0) {
+      // Jamais vue en feu ici (allumée avant notre arrivée) : juste brûlée
+      c.st = 2;
+      this.terrain.scorch(c.x, c.z, CELL * 0.8);
+    }
   }
 
   // Crée les flammes d'une cellule (si budget dispo). Appelé par _manageFlames.
@@ -566,11 +651,16 @@ export class FireSystem {
       this.smolder.push(c);
     }
     if (!c.ctrl) this._spawnSmoke(c.x, c.gy + 1, c.z, 1.4);
+    if (this.onCA) this.onCA('o', c); // host : diffusé aux clients
   }
 
   // Impact d'eau : humidifie les cellules du rayon, éteint ce qui brûle.
   // Arroser AVANT le feu crée la barrière humide - c'est le cœur du gameplay.
-  douse(x, z, r, amount) {
+  // `remote` = eau d'un ÉQUIPIER rejouée localement (net.js) : son effet
+  // autoritaire arrive par ailleurs (événements 'dz' émis par SA machine),
+  // ici elle ne doit être que cosmétique - jamais comptée deux fois.
+  douse(x, z, r, amount, remote = false) {
+    if (this.netMode === 1 && remote) return; // host : le 'dz' du client fera foi
     const i0 = Math.floor((x - r) / CELL), i1 = Math.floor((x + r) / CELL);
     const j0 = Math.floor((z - r) / CELL), j1 = Math.floor((z + r) / CELL);
     for (let ix = i0; ix <= i1; ix++) {
@@ -581,12 +671,26 @@ export class FireSystem {
         if (d > r + CELL * 0.35) continue;
         const k = amount * (1 - 0.6 * Math.min(1, d / r));
         c.wet = Math.min(1.2, c.wet + k);
+        // Client : humidité COSMÉTIQUE (décalque + flammes qui rapetissent),
+        // l'extinction reste la décision du host ; notre propre eau part en
+        // événements 'dz' agrégés par cellule (flush par net.js)
+        if (this.netMode === 2) {
+          if (c.st === 0) {
+            this.wetCells.add(c);
+            this._wetDirty = true;
+          }
+          if (!remote) {
+            const key = `${c.ix},${c.iz}`;
+            this._dzOut.set(key, (this._dzOut.get(key) || 0) + k);
+          }
+          continue;
+        }
         c.heat = Math.max(0, c.heat - k * 2);
         // Éteindre demande un arrosage SOUTENU : le seuil est haut et la
         // vapeur (voir _step) évapore ce qu'un passage trop bref a déposé
         if (c.st === 1 && c.wet > 0.55) {
-          this._burnOut(c);   // éteinte : la cellule reste carbonisée…
-          c.wet = 0.8;        // …et trempée
+          c.wet = 0.8;        // éteinte : la cellule reste carbonisée et trempée
+          this._burnOut(c);   // (wet posé AVANT : l'événement 'o' l'embarque)
         } else if (c.st === 0 && c.wet > 0) {
           this.wetCells.add(c);
           this._wetDirty = true;
@@ -595,13 +699,34 @@ export class FireSystem {
     }
   }
 
-  _step() {
-    // Séchage passif des cellules humides
+  // Eau d'un client appliquée par le host : même arithmétique que douse,
+  // mais par cellule (le client a déjà fait le rayon et l'atténuation)
+  netDouseCell(ix, iz, q) {
+    const c = this._cellAt(ix, iz);
+    if (c.st === 2) return;
+    c.wet = Math.min(1.2, c.wet + q);
+    c.heat = Math.max(0, c.heat - q * 2);
+    if (c.st === 1 && c.wet > 0.55) {
+      c.wet = 0.8;
+      this._burnOut(c);
+    } else if (c.st === 0 && c.wet > 0) {
+      this.wetCells.add(c);
+      this._wetDirty = true;
+    }
+  }
+
+  // Séchage passif des cellules humides - seule partie du tick qui tourne
+  // AUSSI en client réseau (cosmétique, même cadence que le host)
+  _dryStep() {
     if (this.wetCells.size > 0) this._wetDirty = true;
     for (const c of this.wetCells) {
       c.wet -= TICK / DRY_TIME;
       if (c.wet <= 0) { c.wet = 0; this.wetCells.delete(c); }
     }
+  }
+
+  _step() {
+    this._dryStep();
     if (this.active.size === 0) return;
 
     // Facteur de vent par direction de voisin : le feu court sous le vent (tête
@@ -673,26 +798,43 @@ export class FireSystem {
   }
 
   update(dt, t, playerPos) {
-    // Vent : cap dérive toujours lentement ; la FORCE suit le mode choisi
-    const windAngle = Math.sin(t * 0.021) * 0.9 + Math.sin(t * 0.047) * 0.35 + t * 0.006;
-    this.windX = Math.sin(windAngle);
-    this.windZ = Math.cos(windAngle);
-    this.windSpeed = this.windMode === 'faible' ? 0.3
-      : this.windMode === 'moyen' ? 0.6
-      : this.windMode === 'fort' ? 0.95
-      : 0.55 + 0.35 * Math.sin(t * 0.017 + 4); // auto
+    if (this.netMode === 2) {
+      // Client : le vent est celui du host (reçu à 1 Hz, lissé ici)
+      if (this._nw) {
+        const k = Math.min(1, dt * 1.5);
+        this.windX += (this._nw.x - this.windX) * k;
+        this.windZ += (this._nw.z - this.windZ) * k;
+        const wl = Math.hypot(this.windX, this.windZ) || 1;
+        this.windX /= wl;
+        this.windZ /= wl;
+        this.windSpeed += (this._nw.s - this.windSpeed) * k;
+      }
+    } else {
+      // Vent : cap dérive toujours lentement ; la FORCE suit le mode choisi
+      const windAngle = Math.sin(t * 0.021) * 0.9 + Math.sin(t * 0.047) * 0.35 + t * 0.006;
+      this.windX = Math.sin(windAngle);
+      this.windZ = Math.cos(windAngle);
+      this.windSpeed = this.windMode === 'faible' ? 0.3
+        : this.windMode === 'moyen' ? 0.6
+        : this.windMode === 'fort' ? 0.95
+        : 0.55 + 0.35 * Math.sin(t * 0.017 + 4); // auto
+    }
 
     this.acc += dt;
     while (this.acc >= TICK) {
       this.acc -= TICK;
-      this._step();
+      // Client : pas de propagation ni d'extinction locales (le host décide),
+      // seul le séchage cosmétique continue
+      if (this.netMode === 2) this._dryStep();
+      else this._step();
     }
 
     this.outbreakIn -= dt;
     if (this.outbreakIn <= 0) {
       this.outbreakIn = 45 + Math.random() * 45;
-      // Feux spontanés : activables et différés jusqu'à une distance parcourue
-      if (this.autoSpawn && this.travel >= this.minTravel && this.active.size < 60) {
+      // Feux spontanés : activables et différés jusqu'à une distance parcourue.
+      // Jamais côté client réseau : les départs viennent du host.
+      if (this.netMode !== 2 && this.autoSpawn && this.travel >= this.minTravel && this.active.size < 60) {
         this._outbreak(playerPos);
       }
     }
@@ -741,17 +883,32 @@ export class FireSystem {
     // du joueur (distance à la cellule la plus proche), on éteint en silence -
     // aucune raison de simuler, d'émettre flammes et fumée et de carboniser
     // des chunks pour un feu hors de vue et hors d'atteinte.
-    if (this.info.burning > 0 && this.info.dist > FAR_EXTINGUISH) {
+    // En réseau, seul le host tranche (un feu loin de moi peut être SUR un
+    // équipier) : à plusieurs, il ne le fait que si le front est loin de TOUS.
+    if (this.netMode !== 2 && this.info.burning > 0 && this.info.dist > FAR_EXTINGUISH
+        && this._netFarOk()) {
       for (const c of this.active) {
         c.st = 2;
         if (c.flames) {
           for (const f of c.flames) f.dead = true;
           c.flames = null;
         }
+        if (this.onCA) this.onCA('o', c); // les clients doivent éteindre aussi
       }
       this.active.clear();
       this.info.burning = 0;
     }
+  }
+
+  // Host : le front n'est « abandonné » que s'il est loin de TOUS les
+  // équipiers (distance au centroïde - à 2 km près, elle vaut la distance au
+  // front). netPeerPos est posé par net.js (positions des joueurs distants).
+  _netFarOk() {
+    if (this.netMode !== 1 || !this.netPeerPos) return true;
+    for (const p of this.netPeerPos()) {
+      if (Math.hypot(p.x - this.info.cx, p.z - this.info.cz) < FAR_EXTINGUISH) return false;
+    }
+    return true;
   }
 
   // Ligne de largage idéale pour un Canadair IA : traverse la cellule la plus
@@ -1068,5 +1225,57 @@ export class FireSystem {
     geo.attributes.aWet.needsUpdate = true;
     geo.index.needsUpdate = true;
     geo.setDrawRange(0, ii);
+  }
+
+  // ===== Multijoueur : snapshot d'état pour un client qui rejoint =====
+  // Toutes les cellules non-vierges : [ix, iz, st, flags(ctrl|dug<<1), wet]
+  netSnapshot() {
+    const out = [];
+    for (const c of this.cells.values()) {
+      if (c.st === 0 && c.wet <= 0.02) continue;
+      out.push([c.ix, c.iz, c.st, (c.ctrl ? 1 : 0) | (c.dug ? 2 : 0), +(c.wet || 0).toFixed(2)]);
+    }
+    return out;
+  }
+
+  // Client : efface l'état local (feux d'avant la connexion) avant d'appliquer
+  // le snapshot du host. Les décalques de brûlé déjà peints sur le terrain
+  // restent - cicatrice orpheline assumée, les chunks reconstruits l'oublient.
+  netReset() {
+    for (const c of this.active) {
+      if (c.flames) {
+        for (const f of c.flames) f.dead = true;
+        c.flames = null;
+      }
+    }
+    this.active.clear();
+    this.wetCells.clear();
+    this.smolder.length = 0;
+    this.cells.clear();
+    this._dzOut.clear();
+    this._lastTorch = null;
+    this._wetDirty = true;
+  }
+
+  netApplySnapshot(cells) {
+    for (const [ix, iz, st, fl, wet] of cells) {
+      const c = this._cellAt(ix, iz);
+      if (st === 1) {
+        this.netIgnite(ix, iz, fl & 1);
+      } else if (st === 2) {
+        c.st = 2;
+        c.ctrl = fl & 1;
+        if (fl & 2) {
+          c.dug = true;
+          c.fuel = 0;
+          this.terrain.dig(c.x, c.z, CELL * 0.75);
+        } else {
+          this.terrain.scorch(c.x, c.z, CELL * 0.8);
+        }
+      }
+      c.wet = wet;
+      if (c.st === 0 && wet > 0) this.wetCells.add(c);
+    }
+    this._wetDirty = true;
   }
 }

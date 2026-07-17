@@ -1,10 +1,19 @@
 // Config de deploiement Cloudflare (Workers + assets statiques) : nommer
 // explicitement le Worker permet au build connecte de METTRE A JOUR le
 // Worker "pyreline" existant au lieu de refuser par prudence.
+// Le multijoueur passe par le Durable Object "Lobby" (worker/index.js) :
+// un objet par salon, relais WebSocket pur. Classe SQLite = dispo en offre
+// gratuite.
 {
   "name": "pyreline",
   "compatibility_date": "2026-07-08",
+  "main": "worker/index.js",
   "assets": {
-    "directory": "./dist"
-  }
+    "directory": "./dist",
+    "binding": "ASSETS"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "LOBBY", "class_name": "Lobby" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lobby"] }]
 }

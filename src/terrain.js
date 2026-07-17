@@ -1412,6 +1412,12 @@ export class ChunkManager {
       const entry = buildChunk(cx, cz);
       this.chunks.set(key, entry);
       this.scene.add(entry.group);
+      // Chunk 100 % statique : matrices composées UNE fois puis figées.
+      // Sans ça, updateMatrixWorld recompose ~10 meshes × 121 chunks à
+      // CHAQUE frame pour des objets qui ne bougent jamais (le feu ne touche
+      // que les attributs d'instance et la géométrie, pas les transforms).
+      entry.group.updateWorldMatrix(false, true);
+      entry.group.traverse((o) => { o.matrixAutoUpdate = false; });
     }
 
     for (const [key, entry] of this.chunks) {
@@ -1453,6 +1459,8 @@ export class ChunkManager {
       if (mesh) {
         mesh.visible = this.grassShown;
         this.scene.add(mesh);
+        mesh.updateWorldMatrix(false, false); // statique, comme les chunks
+        mesh.matrixAutoUpdate = false;
       }
     }
 

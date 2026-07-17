@@ -650,6 +650,10 @@ const P_WHEEL_R = 0.46;
 const P_WHEEL_X = 0.92;
 const P_WHEEL_Z = 1.72;
 
+// Entrée neutre des camions pilotés par le réseau (netDrive) : seuls les feux
+// stop/recul la lisent, et le recul est déduit de la vitesse interpolée
+const NET_INPUT = { throttle: 0, steer: 0, handbrake: false };
+
 function buildPickupMesh() {
   const truck = new THREE.Group();
   const bodyG = new THREE.Group(); // pas de rehausse : dessiné au ras des roues
@@ -1798,6 +1802,32 @@ export class Car {
     });
 
     this.speed = Math.hypot(this.vel.x, this.vel.y);
+    this._applyVisuals(dt, input, vF);
+  }
+
+  // Multijoueur : pose le camion là où l'interpolation réseau le veut
+  // (position/cap/vitesse déjà calculés par net.js depuis les snapshots de
+  // l'équipier) et rejoue TOUT le pipeline visuel - suspension, assiette,
+  // roues, feux, porte, torche, squash - sans aucune physique locale.
+  netDrive(dt, x, z, heading, vF, steer) {
+    this._time += dt;
+    this.pos.x = x;
+    this.pos.z = z;
+    this.heading = heading;
+    this.steer = steer;
+    this.speed = Math.abs(vF);
+    const nfx = Math.sin(heading);
+    const nfz = Math.cos(heading);
+    this.vel.set(nfx * vF, nfz * vF); // cohérent pour la poussière/les traces
+    this.onTrail = roadDist(x, z) < TRAIL_HALF + 0.8;
+    this._applyVisuals(dt, NET_INPUT, vF);
+  }
+
+  // Habillage commun à update (physique locale) et netDrive (équipier réseau) :
+  // suspension, assiette, roues, signalisation, feux, porte, torche, squash.
+  _applyVisuals(dt, input, vF) {
+    const nfx = Math.sin(this.heading);
+    const nfz = Math.cos(this.heading);
 
     // --- Suspension : la caisse flotte, les roues avalent le détail ---
     // Sol échantillonné aux 4 points de contact : les bosses plus courtes

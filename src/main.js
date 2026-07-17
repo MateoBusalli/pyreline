@@ -20,6 +20,7 @@ import { TroopSquad } from './troops.js';
 import { Helicopter } from './heli.js';
 import { LightningSystem, PaintZone } from './rts.js';
 import { AudioSystem } from './audio.js';
+import { Multiplayer } from './net.js';
 
 // --- Rendu ---
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -171,7 +172,9 @@ const gtao = new GTAOPass(scene, camera, rtSize.x, rtSize.y);
 gtao.output = GTAOPass.OUTPUT.Default;
 // Rayon élargi : l'ombrage de contact englobe le pied des arbres, les rochers
 // et les camions - les objets s'ancrent au sol au lieu de flotter dessus
-gtao.updateGtaoMaterial({ radius: 1.0, distanceExponent: 1.0, thickness: 1.0, scale: 1.0, samples: 16 });
+// 10 échantillons (au lieu de 16) : en low-poly flat-shadé, la différence est
+// invisible et la passe AO est la plus chère de la chaîne de rendu
+gtao.updateGtaoMaterial({ radius: 1.0, distanceExponent: 1.0, thickness: 1.0, scale: 1.0, samples: 10 });
 composer.addPass(gtao);
 
 const bloom = new UnrealBloomPass(
@@ -267,6 +270,22 @@ audio.attachWater(water);
 // Équipe au sol du VTP : débarque/rembarque au clic droit (voir troops.js)
 const troops = new TroopSquad(scene);
 troops.onPoof = (x, z) => dust.burst(x, z, 0.6, 7, 0.45); // petit pouf à leur échelle
+// Multijoueur coop : salons privés relayés par le Worker (bouton 👥, voir
+// net.js). Les équipiers apparaissent comme des camions supplémentaires, le
+// feu est synchronisé (host-autoritaire, désigné par le relais), et leurs
+// unités de soutien (convoi, brigade, Canadairs, hélico) sont rendues en
+// fantômes interpolés - leur eau compte via les événements réseau.
+const mp = new Multiplayer(scene, terrain, water, fire, {
+  convoy, brigade, canadairs: [canadair, canadair2, canadairAI], heli,
+});
+// Regroupement : spawn à côté du host en rejoignant un salon, et bouton
+// « Rejoindre l'équipier » du panneau multijoueur
+mp.onTeleport = (x, z, heading) => {
+  car.placeAt(x, z, heading);
+  if (convoy.active) convoy.reform(car);
+  terrain.refresh();
+  terrain.update(car.pos.x, car.pos.z, 100);
+};
 
 // --- Entrées clavier (e.code = position physique → AZERTY et QWERTY) ---
 const keys = new Set();
@@ -337,11 +356,17 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyT' && !e.repeat && sel !== null) for (const i of escortIndices(sel)) convoy.toggleLance(i);
   if (e.code === 'KeyX' && !e.repeat && sel !== null) for (const i of escortIndices(sel)) convoy.toggleAuto(i);
   if (e.code === 'KeyB' && !e.repeat) {
-    brigade.toggle(fire, car.pos); // renfort global
-    audio.radio();
-    hud.radioMessage(brigade.active
-      ? 'Toutes unités secteur, convergence sur foyer'
-      : 'Renforts secteur désengagés');
+    if (!mp.canBrigade) {
+      // En salon, le renfort global est la prérogative du chef (host)
+      audio.radio();
+      hud.radioMessage('Négatif, le renfort secteur est engagé par le chef de salon');
+    } else {
+      brigade.toggle(fire, car.pos); // renfort global
+      audio.radio();
+      hud.radioMessage(brigade.active
+        ? 'Toutes unités secteur, convergence sur foyer'
+        : 'Renforts secteur désengagés');
+    }
   }
   if (e.code === 'KeyH' && !e.repeat) hud.toggleControls(); // masquer/afficher les commandes
   if (e.code === 'KeyG' && !e.repeat) {
@@ -1166,6 +1191,8 @@ const elCanadair = document.getElementById('canadair');
 const elFire = document.getElementById('fire');
 const dropBadge = document.getElementById('dropBadge');
 const hud = new Hud();
+// Arrivées/départs d'équipiers : annoncés à la radio comme les renforts
+mp.onEvent = (msg) => { audio.radio(); hud.radioMessage(msg); };
 let distance = 0;
 const hudState = {}; // réutilisé chaque frame (zéro alloc)
 
@@ -1478,6 +1505,10 @@ function loop() {
   requestAnimationFrame(loop);
   const dt = Math.min(clock.getDelta(), 1 / 30);
 
+  // Multijoueur : tourne MÊME en pause - les équipiers continuent de jouer
+  // pendant que notre menu est ouvert, leurs camions doivent vivre
+  mp.update(dt, { car, aimValid, aimPoint, firing, paused });
+
   // Menu Paramètres ouvert : on fige la simulation mais on continue de rendre
   if (!paused) {
     worldTime += dt;
@@ -1488,6 +1519,7 @@ function loop() {
     dust.emit(car, dt);
     convoy.forEach((t) => { tracks.emitVehicle(t); dust.emit(t, dt); });
     brigade.forEach((t) => { tracks.emitVehicle(t); dust.emit(t, dt); });
+    mp.forEach((t) => { tracks.emitVehicle(t); dust.emit(t, dt); });
     tracks.update(dt);
     dust.update(dt);
     terrain.update(car.pos.x, car.pos.z);

@@ -1060,3 +1060,114 @@ canvas {
 #controlsHint.show {
   opacity: 1;
 }
+
+/* --- Multijoueur : bouton 👥 à gauche de l'engrenage + panneau salon --- */
+#mpBtn {
+  position: fixed;
+  top: 14px;
+  right: 62px;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  z-index: 20;
+}
+
+#mpBtn svg {
+  width: 23px;
+  height: 23px;
+  display: block;
+}
+
+#mpBtn:hover {
+  background: var(--paper-hi);
+}
+
+/* Connecté : liseré vert sauge, comme une validation */
+#mpBtn.on {
+  border-color: var(--sage);
+  box-shadow: 0 0 0 1.5px var(--sage), var(--shadow);
+}
+
+#mpPanel {
+  position: fixed;
+  top: 62px;
+  right: 14px;
+  width: 232px;
+  padding: 14px 16px;
+  background: linear-gradient(180deg, var(--paper-hi), var(--paper-solid));
+  border: 1.5px solid #8a6f50;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  z-index: 25;
+  display: none;
+}
+
+#mpPanel.show {
+  display: block;
+}
+
+#mpPanel .settings-title {
+  font-size: 16px;
+  margin-bottom: 10px;
+}
+
+.mp-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+#mpCode {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: var(--paper-hi);
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+}
+
+#mpCode:focus {
+  border-color: var(--gold);
+}
+
+.mp-act {
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.mp-act:hover {
+  background: var(--paper-hi);
+}
+
+.mp-wide {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+#mpStatus {
+  margin: 4px 0 8px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}

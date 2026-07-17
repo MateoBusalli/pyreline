@@ -269,6 +269,60 @@ const BOMB_VY0 = 4.25; // vitesse verticale initiale moyenne des paquets d'eau
 const FALL_T = (Math.sqrt(BOMB_VY0 * BOMB_VY0 + 2 * 16 * (DROP_ALT - 1)) - BOMB_VY0) / 16;
 const LEAD = BOMB_CARRY * SPEED * FALL_T;
 
+// Fantôme réseau : le Canadair d'un ÉQUIPIER, posé par interpolation (voir
+// net.js) - hélices, beacon et assiette rejoués localement, l'assiette étant
+// déduite du mouvement (tangage sur la vitesse verticale, roulis sur le taux
+// de virage). L'eau du largage est émise en COSMÉTIQUE (remote) : l'effet
+// sur le feu est porté par la machine de l'équipier.
+export class CanadairGhost {
+  constructor(scene) {
+    const { mesh, props, hatches, beaconMat } = buildCanadair();
+    this.mesh = mesh;
+    this.mesh.visible = false;
+    this.mesh.rotation.order = 'YXZ';
+    scene.add(mesh);
+    this.props = props;
+    this.hatches = hatches;
+    this.beaconMat = beaconMat;
+    this.time = Math.random() * 10;
+    this._roll = 0;
+    this._lastYaw = null;
+    this._v = new THREE.Vector3();
+    this._hp = new THREE.Vector3();
+  }
+
+  // p : {x, y, z, h, vx, vy, vz, drop} - position/cap interpolés, vitesses
+  // déduites de la pente entre snapshots (pour l'assiette et l'élan de l'eau)
+  pose(dt, p, water) {
+    this.time += dt;
+    this.mesh.visible = true;
+    for (const pr of this.props) pr.rotation.z += 46 * dt;
+    this.beaconMat.emissiveIntensity = Math.sin(this.time * 6.5) > 0.25 ? 2.4 : 0.2;
+    const yawRate = this._lastYaw === null || dt <= 0 ? 0
+      : Math.max(-0.4, Math.min(0.4, ((p.h - this._lastYaw + Math.PI * 3) % (Math.PI * 2) - Math.PI) / dt));
+    this._lastYaw = p.h;
+    this.mesh.position.set(p.x, p.y, p.z);
+    this.mesh.rotation.y = p.h;
+    const pitch = Math.atan2(p.vy, SPEED);
+    this.mesh.rotation.x += (-pitch * 0.85 - this.mesh.rotation.x) * Math.min(1, dt * 3);
+    this._roll += (-yawRate * 1.9 - this._roll) * Math.min(1, dt * 1.8);
+    this.mesh.rotation.z = this._roll;
+    if (p.drop && water) {
+      this._v.set(p.vx, 0, p.vz);
+      for (const h of this.hatches) {
+        h.getWorldPosition(this._hp);
+        water.emitBomb(this._hp, this._v, dt * 0.5, true);
+      }
+    }
+  }
+
+  hide() {
+    this.mesh.visible = false;
+    this._lastYaw = null;
+    this._roll = 0;
+  }
+}
+
 export class Canadair {
   constructor(scene) {
     const { mesh, props, hatches, beaconMat } = buildCanadair();

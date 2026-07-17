@@ -99,11 +99,21 @@ export class WaterSystem {
     this.cw = new Float32Array(MAX_CHUNKS * 3);  // vitesses angulaires
     this.csz = new Float32Array(MAX_CHUNKS * 3); // échelle xyz (blocs difformes)
     this.cl = new Float32Array(MAX_CHUNKS);      // vie restante
+    this.cRem = new Uint8Array(MAX_CHUNKS);      // 1 = largage d'équipier (cosmétique)
     this.nChunks = 0;
 
     this.emitCarry = 0;
     this.bombCarry = 0;
     this.chunkCarry = 0;
+    // Caches de hauteur de terrain, rafraîchis en ALTERNANCE (une goutte sur
+    // deux par frame, une mousse sur quatre) : heightAt est un bruit
+    // multi-octaves, et 4000 gouttes + 900 mousses l'appelaient CHACUNE à
+    // chaque frame - c'était le premier poste CPU dès que la brigade arrosait.
+    // Le retard maxi d'un test d'impact est d'une frame : invisible.
+    this.dgy = new Float32Array(MAX_DROPS);
+    this.fgy = new Float32Array(MAX_FOAM);
+    this.cgy = new Float32Array(MAX_CHUNKS);
+    this._tick = 0;
     this.fire = null; // branché par main.js : les impacts humidifient les cellules
     this._dummy = new THREE.Object3D();
     this._v = new THREE.Vector3();
@@ -122,12 +132,15 @@ export class WaterSystem {
     this.dl[i] = life;
     this.dsz[i] = scale;
     this.dType[i] = type;
+    this.dgy[i] = -1e9; // sol inconnu : échantillonné au premier tour de cache
   }
 
   // Émission continue depuis le bout de buse, dans la direction du canon.
   // Cœur de jet serré + auréole de bruine plus lente autour.
   // rate : débit en gouttes/s - réduit pour les lances de la brigade IA (perf)
-  emit(tip, dir, dt, rate = 300) {
+  // remote : lance d'un ÉQUIPIER réseau rejouée ici - ses impacts sont marqués
+  // (type 3) pour que fire.douse les traite en cosmétique (jamais deux fois)
+  emit(tip, dir, dt, rate = 300, remote = false) {
     this.emitCarry += dt * rate;
     while (this.emitCarry >= 1) {
       this.emitCarry -= 1;
@@ -141,7 +154,7 @@ export class WaterSystem {
         dir.x * speed + (Math.random() - 0.5) * jj,
         dir.y * speed + (Math.random() - 0.5) * jj,
         dir.z * speed + (Math.random() - 0.5) * jj,
-        4, spray ? 0.55 : 0.85 + Math.random() * 0.5, 0
+        4, spray ? 0.55 : 0.85 + Math.random() * 0.5, remote ? 3 : 0
       );
     }
   }
@@ -149,7 +162,9 @@ export class WaterSystem {
   // Largage du Canadair : MUR d'eau - débit énorme, gros paquets qui plongent
   // en rideau continu depuis les portes ventrales. L'eau perd vite l'élan de
   // l'avion (BOMB_CARRY) et s'abat presque à la verticale : vraie cascade.
-  emitBomb(pos, planeVel, dt) {
+  // remote : largage d'un aéronef d'ÉQUIPIER rejoué ici - impacts cosmétiques
+  // (l'effet autoritaire arrive par les événements 'dz' de sa machine)
+  emitBomb(pos, planeVel, dt, remote = false) {
     // Gros blocs d'eau qui culbutent : la masse du largage
     this.chunkCarry += dt * 330;
     while (this.chunkCarry >= 1) {
@@ -174,6 +189,8 @@ export class WaterSystem {
       this.csz[i3 + 1] = 1.3 + Math.random() * 1.8;
       this.csz[i3 + 2] = 1.6 + Math.random() * 2.4;
       this.cl[i] = 5;
+      this.cRem[i] = remote ? 1 : 0;
+      this.cgy[i] = -1e9; // sol inconnu : échantillonné au premier tour de cache
     }
     // Bruine fine autour des blocs : le voile blanc qui accompagne la chute
     this.bombCarry += dt * 500;
@@ -187,7 +204,7 @@ export class WaterSystem {
         planeVel.x * keep + (Math.random() - 0.5) * 4.5,
         -1.5 - Math.random() * 4,
         planeVel.z * keep + (Math.random() - 0.5) * 4.5,
-        5, 1.6 + Math.random() * 1.2, 2
+        5, 1.6 + Math.random() * 1.2, remote ? 4 : 2
       );
     }
   }
@@ -195,6 +212,7 @@ export class WaterSystem {
   _spawnFoam(x, y, z, mul = 1) {
     const i = this.fcursor++ % MAX_FOAM;
     this.fp[i * 3] = x; this.fp[i * 3 + 1] = y; this.fp[i * 3 + 2] = z;
+    this.fgy[i] = y - 0.05; // sol approché (affiné par le cache, 1 frame sur 4)
     this.fage[i] = 0;
     this.fdur[i] = (1.5 + Math.random() * 1.2) * (mul > 1 ? 1.5 : 1);
     this.fsize[i] = (0.45 + Math.random() * 0.65) * mul;
@@ -208,6 +226,7 @@ export class WaterSystem {
   update(dt) {
     const dummy = this._dummy;
     const v = this._v;
+    const tick = this._tick = (this._tick + 1) & 3;
 
     // --- Gouttes : parabole, impact au sol → mousse + rejaillissement ---
     let n = this.nDrops;
@@ -219,7 +238,11 @@ export class WaterSystem {
       this.dp[i3 + 1] += this.dv[i3 + 1] * dt;
       this.dp[i3 + 2] += this.dv[i3 + 2] * dt;
       this.dl[i] -= dt;
-      const gy = heightAt(this.dp[i3], this.dp[i3 + 2]);
+      // Sol échantillonné une frame sur deux (cache dgy, voir constructeur)
+      if (((i + tick) & 1) === 0 || this.dgy[i] === -1e9) {
+        this.dgy[i] = heightAt(this.dp[i3], this.dp[i3 + 2]);
+      }
+      const gy = this.dgy[i];
       const hit = this.dp[i3 + 1] < gy + 0.06;
       if (hit || this.dl[i] <= 0) {
         if (hit && this.dType[i] !== 1) {
@@ -233,6 +256,7 @@ export class WaterSystem {
         this.dl[i] = this.dl[n];
         this.dsz[i] = this.dsz[n];
         this.dType[i] = this.dType[n];
+        this.dgy[i] = this.dgy[n];
         i--;
       }
     }
@@ -240,8 +264,12 @@ export class WaterSystem {
     // Impacts : mousse (XXL pour le largage) + gouttelettes qui rejaillissent
     for (let k = 0; k < this._splashPend.length; k += 4) {
       const x = this._splashPend[k], y = this._splashPend[k + 1], z = this._splashPend[k + 2];
-      const bomb = this._splashPend[k + 3] === 2;
-      if (this.fire) this.fire.douse(x, z, bomb ? 2.2 : 1.4, bomb ? 0.1 : 0.02);
+      // Types : 0 lance · 1 rejaillissement (pas d'impact) · 2 largage ·
+      // 3 lance d'équipier (cosmétique) · 4 largage d'équipier (cosmétique)
+      const ty = this._splashPend[k + 3];
+      const bomb = ty === 2 || ty === 4;
+      const remote = ty === 3 || ty === 4;
+      if (this.fire) this.fire.douse(x, z, bomb ? 2.2 : 1.4, bomb ? 0.1 : 0.02, remote);
       this._spawnFoam(x, y + 0.04, z, bomb ? 2.2 : 1);
       if (Math.random() < (bomb ? 0.7 : 0.5)) {
         for (let s = 0; s < 2; s++) {
@@ -285,11 +313,15 @@ export class WaterSystem {
       this.ca[i3 + 1] += this.cw[i3 + 1] * dt;
       this.ca[i3 + 2] += this.cw[i3 + 2] * dt;
       this.cl[i] -= dt;
-      const gy = heightAt(this.cp[i3], this.cp[i3 + 2]);
+      // Sol échantillonné une frame sur deux (même cache que les gouttes)
+      if (((i + tick) & 1) === 0 || this.cgy[i] === -1e9) {
+        this.cgy[i] = heightAt(this.cp[i3], this.cp[i3 + 2]);
+      }
+      const gy = this.cgy[i];
       if (this.cp[i3 + 1] < gy + 0.5 || this.cl[i] <= 0) {
         // Un bloc qui s'écrase = grosse nappe de mousse + gerbe d'éclats
         const x = this.cp[i3], z = this.cp[i3 + 2];
-        if (this.fire) this.fire.douse(x, z, 4.2, 0.5); // le mur d'eau trempe large
+        if (this.fire) this.fire.douse(x, z, 4.2, 0.5, this.cRem[i] === 1); // le mur d'eau trempe large
         this._spawnFoam(x, gy + 0.05, z, 2.6);
         this._spawnFoam(x + (Math.random() - 0.5) * 3, gy + 0.05, z + (Math.random() - 0.5) * 3, 1.8);
         for (let s = 0; s < 3; s++) {
@@ -309,6 +341,8 @@ export class WaterSystem {
           this.csz[i3 + k] = this.csz[l3 + k];
         }
         this.cl[i] = this.cl[nc];
+        this.cRem[i] = this.cRem[nc];
+        this.cgy[i] = this.cgy[nc];
         i--;
       }
     }
@@ -335,7 +369,9 @@ export class WaterSystem {
       const i3 = i * 3;
       this.fp[i3] += this.fsl[i * 2] * dt;
       this.fp[i3 + 2] += this.fsl[i * 2 + 1] * dt;
-      this.fp[i3 + 1] = heightAt(this.fp[i3], this.fp[i3 + 2]) + 0.05;
+      // La mousse glisse à ≤ 1,2 m/s : le sol suffit 1 frame sur 4 (cache)
+      if (((i + tick) & 3) === 0) this.fgy[i] = heightAt(this.fp[i3], this.fp[i3 + 2]);
+      this.fp[i3 + 1] = this.fgy[i] + 0.05;
       const age = this.fage[i], dur = this.fdur[i];
       const grow = 0.45 + 0.75 * Math.min(1, age / 0.35);
       const fade = Math.min(1, (dur - age) / (dur * 0.3));

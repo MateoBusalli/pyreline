@@ -185,6 +185,73 @@ function buildHeli() {
   return { mesh: g, rotor, tail, bucketG, dropPoint, beaconMat };
 }
 
+// Fantôme réseau : l'hélico d'un ÉQUIPIER, posé par interpolation (net.js).
+// Rotors, beacon, assiette et balancement du sceau rejoués localement depuis
+// le mouvement ; l'eau du largage est émise en COSMÉTIQUE (remote).
+export class HeliGhost {
+  constructor(scene) {
+    const { mesh, rotor, tail, bucketG, dropPoint, beaconMat } = buildHeli();
+    this.mesh = mesh;
+    this.mesh.visible = false;
+    this.mesh.scale.setScalar(0.85);
+    this.mesh.rotation.order = 'YXZ';
+    scene.add(mesh);
+    this.rotor = rotor;
+    this.tail = tail;
+    this.bucketG = bucketG;
+    this.dropPoint = dropPoint;
+    this.beaconMat = beaconMat;
+    this.time = Math.random() * 10;
+    this._pitch = 0;
+    this._roll = 0;
+    this._swing = 0;
+    this._lastYaw = null;
+    this._v = new THREE.Vector3();
+    this._drop = new THREE.Vector3();
+  }
+
+  // p : {x, y, z, h, vx, vy, vz, drop}
+  pose(dt, p, water) {
+    this.time += dt;
+    this.mesh.visible = true;
+    this.rotor.rotation.y += 28 * dt;
+    this.tail.rotation.x += 44 * dt;
+    this.beaconMat.emissiveIntensity = Math.sin(this.time * 7) > 0.25 ? 2.4 : 0.2;
+    const spd = Math.hypot(p.vx, p.vz);
+    const fwdV = p.vx * Math.sin(p.h) + p.vz * Math.cos(p.h);
+    const yawRate = this._lastYaw === null || dt <= 0 ? 0
+      : Math.max(-0.6, Math.min(0.6, ((p.h - this._lastYaw + Math.PI * 3) % (Math.PI * 2) - Math.PI) / dt));
+    this._lastYaw = p.h;
+    const hover = Math.max(0, 1 - spd / 8);
+    this.mesh.position.set(p.x, p.y + Math.sin(this.time * 2.1) * 0.16 * hover, p.z);
+    this.mesh.rotation.y = p.h;
+    // Assiette approchée : le nez pique avec la vitesse, roulis dans le virage
+    const pitchT = Math.max(-0.14, Math.min(0.3, fwdV * 0.0055));
+    this._pitch += (pitchT - this._pitch) * Math.min(1, dt * 3.5);
+    this._roll += (Math.max(-0.38, Math.min(0.38, -yawRate * 0.6)) - this._roll) * Math.min(1, dt * 3.5);
+    this.mesh.rotation.x = this._pitch + Math.sin(this.time * 1.3) * 0.008 * hover;
+    this.mesh.rotation.z = this._roll;
+    // Sceau pendulaire : traîne derrière le mouvement, vertical en stationnaire
+    const swingT = Math.max(-0.4, Math.min(0.4, fwdV * 0.012));
+    this._swing += (swingT - this._swing) * Math.min(1, dt * 3);
+    this.bucketG.rotation.x = this._swing - this._pitch + Math.sin(this.time * 1.6) * 0.015;
+    this.bucketG.rotation.z = -this._roll * 0.7;
+    if (p.drop && water) {
+      this.dropPoint.getWorldPosition(this._drop);
+      this._v.set(p.vx, 0, p.vz);
+      water.emitBomb(this._drop, this._v, dt * 0.42, true);
+    }
+  }
+
+  hide() {
+    this.mesh.visible = false;
+    this._lastYaw = null;
+    this._pitch = 0;
+    this._roll = 0;
+    this._swing = 0;
+  }
+}
+
 export class Helicopter {
   constructor(scene) {
     const { mesh, rotor, tail, bucketG, dropPoint, beaconMat } = buildHeli();
