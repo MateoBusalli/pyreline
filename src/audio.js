@@ -233,7 +233,7 @@ export class AudioSystem {
     for (let i = 0; i < 4; i++) {
       // UNE seule trompe par voix : la paire désaccordée battait comme un
       // unisson de synthé (deux notes) - une note franche à la fois
-      const o = osc('sawtooth', 488);
+      const o = osc('sawtooth', 435); // démarre sur le ton grave
       const drive = gain(0.9);
       const shaper = ctx.createWaveShaper();
       shaper.curve = shaperCurve;
@@ -743,7 +743,7 @@ export class AudioSystem {
       const src = srcs[i];
       if (!src) {
         this._set(sir.g, null, 0, 0, 0.05);
-        sir.nextT = 0; // le cycle repartira du « pin » à la réactivation
+        sir.nextT = 0; // le cycle repartira du « pon » (grave) à la réactivation
         continue;
       }
       const sp = this._spatial(src.x, src.y, src.z, src.ref);
@@ -753,7 +753,7 @@ export class AudioSystem {
       // et le niveau fort/faible commute au même instant exact. La poursuite
       // frame par frame d'avant transformait chaque bascule en fondu.
       if (sir.nextT === 0) {
-        sir.hi = true;
+        sir.hi = false; // la sirène démarre sur le ton GRAVE (« pon » 435 Hz)
         sir.nextT = now + sir.off;
         sir.o.frequency.cancelScheduledValues(now);
         sir.toneG.gain.cancelScheduledValues(now);

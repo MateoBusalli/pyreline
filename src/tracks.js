@@ -180,6 +180,29 @@ export class DustSystem {
     }
   }
 
+  // Bouffée ponctuelle (transformation de véhicule) : anneau de volutes qui
+  // s'échappent radialement autour du point, comme un « pouf » cartoon
+  burst(x, z, radius = 2.2, count = 26, sizeMul = 1) {
+    for (let n = 0; n < count; n++) {
+      const a = (n / count) * Math.PI * 2 + Math.random() * 0.5;
+      const d = radius * (0.5 + Math.random() * 0.7);
+      const px = x + Math.cos(a) * d;
+      const pz = z + Math.sin(a) * d;
+      const i = this.cursor++ % DUST_MAX;
+      this.p[i * 3] = px;
+      this.p[i * 3 + 1] = heightAt(px, pz) + 0.2;
+      this.p[i * 3 + 2] = pz;
+      this.v[i * 3] = Math.cos(a) * (2.5 + Math.random() * 2) * sizeMul;
+      this.v[i * 3 + 1] = (1.2 + Math.random() * 1.4) * sizeMul;
+      this.v[i * 3 + 2] = Math.sin(a) * (2.5 + Math.random() * 2) * sizeMul;
+      this.age[i] = 0;
+      this.dur[i] = 0.7 + Math.random() * 0.6;
+      this.size[i] = (0.9 + Math.random() * 0.9) * sizeMul;
+      const dirt = roadDist(px, pz) < TRAIL_HALF + 1.5;
+      this.tint[i] = (dirt ? 0 : 2) + Math.floor(Math.random() * 2);
+    }
+  }
+
   update(dt) {
     const dummy = this._dummy;
     let j = 0;

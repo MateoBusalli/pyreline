@@ -14,7 +14,9 @@ import { TrackSystem, DustSystem } from './tracks.js';
 import { FireSystem } from './fire.js';
 import { Brigade } from './brigade.js';
 import { Hud } from './hud.js';
-import { settings, SettingsUI } from './settings.js';
+import { settings, SettingsUI, persist } from './settings.js';
+import { VehicleWheel } from './wheelmenu.js';
+import { TroopSquad } from './troops.js';
 import { Helicopter } from './heli.js';
 import { LightningSystem, PaintZone } from './rts.js';
 import { AudioSystem } from './audio.js';
@@ -237,7 +239,7 @@ composer.addPass(new OutputPass());
 
 // --- Monde ---
 const terrain = new ChunkManager(scene);
-const car = new Car(scene);
+const car = new Car(scene, settings.vehicle); // modèle choisi dans les réglages
 car.spotEnabled = true; // le camion du joueur a de vrais phares la nuit
 car.sirenOn = false;    // deux-tons (touche N) - séparé des gyros, coupé avec eux
 setVegVisible(settings.grass, settings.wheat); // réglages restaurés du cache
@@ -262,6 +264,9 @@ const dust = new DustSystem(scene);
 // entendre TOUTES les lances (joueur, escortes, brigade) sans rien brancher.
 const audio = new AudioSystem(camera);
 audio.attachWater(water);
+// Équipe au sol du VTP : débarque/rembarque au clic droit (voir troops.js)
+const troops = new TroopSquad(scene);
+troops.onPoof = (x, z) => dust.burst(x, z, 0.6, 7, 0.45); // petit pouf à leur échelle
 
 // --- Entrées clavier (e.code = position physique → AZERTY et QWERTY) ---
 const keys = new Set();
@@ -281,6 +286,19 @@ function escortIndices(sel) {
   return [sel];
 }
 
+// Roue de sélection du véhicule (maintenir Tab) : le choix est appliqué à
+// chaud et persisté comme un réglage
+const vehicleWheel = new VehicleWheel((id) => {
+  if (id === car.model) return;
+  // On quitte le VTP avec l'équipe dehors : tout le monde rembarque d'office
+  if (troops.deployed) troops.instantBoard();
+  settings.vehicle = id;
+  persist();
+  car.swapTo(id); // transformation animée (squash → pouf → rebond)
+});
+// Pouf de poussière pile au moment où le mesh est remplacé
+car.onTransform = () => dust.burst(car.pos.x, car.pos.z, 2.4, 28);
+
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (!e.repeat) hud.flashUnitKey(e.code); // clignotement de la ligne talkie
@@ -288,6 +306,12 @@ window.addEventListener('keydown', (e) => {
   // Échap : menu pause (partout)
   if (e.code === 'Escape' && !e.repeat) {
     settingsUI.toggle();
+    return;
+  }
+  // Tab (maintenir) : roue de sélection du véhicule - jamais pendant la pause
+  if (e.code === 'Tab') {
+    e.preventDefault(); // le navigateur ne vole pas le focus
+    if (!e.repeat && !paused) vehicleWheel.show(car.model);
     return;
   }
   // Vue aérienne : choix d'outil (1-4), désélection, ordres sur la sélection
@@ -338,10 +362,6 @@ window.addEventListener('keydown', (e) => {
     audio.radio();
     hud.radioMessage(convoy.active ? 'Renfort demandé, on arrive' : 'Bien reçu, retour à la base');
   }
-  // F : départ de feu sous le curseur (bac à sable) - réservé à la vue tactique
-  if (e.code === 'KeyF' && !e.repeat && commandMode && raymarchCursor(orderPt, 600)) {
-    fire.ignite(orderPt.x, orderPt.z);
-  }
   if (e.code === 'KeyV' && !e.repeat) {
     // Vue de commandement Canadair : dézoom aérien, on trace la ligne au clic
     if (commandMode) exitCommandMode();
@@ -361,7 +381,12 @@ window.addEventListener('keydown', (e) => {
   }
   if (['ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
 });
-window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'Tab') vehicleWheel.release(); // valide le secteur survolé
+});
+// Alt-Tab / perte de focus pendant la roue : on referme sans changer
+window.addEventListener('blur', () => vehicleWheel.cancel());
 
 function readInput() {
   let throttle = 0;
@@ -758,8 +783,16 @@ canvas.addEventListener('mousedown', (e) => {
     return;
   }
   if (e.button === 2) {
-    aiming = true;
-    idleTime = 0;
+    // VTP : le clic droit débarque l'équipe au sol, ou la rappelle - la porte
+    // coulissante suit l'état de l'équipe (voir la boucle principale)
+    if (car.model === 'vtp') {
+      const st = troops.toggle(car);
+      audio.radio();
+      hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
+    } else {
+      aiming = true;
+      idleTime = 0;
+    }
   } else if (e.button === 0) {
     if (aiming) firing = true;
     else { dragging = true; idleTime = 0; }
@@ -877,7 +910,7 @@ function updateCommand(dt) {
   // Anneaux sous les camions sélectionnés (retirés s'ils ont été renvoyés)
   if (commandMode) {
     for (let i = rtsSelection.length - 1; i >= 0; i--) {
-      if (!rtsSelection[i].mesh.visible) rtsSelection.splice(i, 1);
+      if (!rtsSelection[i].mesh.visible || rtsSelection[i].parked) rtsSelection.splice(i, 1);
     }
     hideRtsRings();
     rtsSelection.forEach((t, i) => {
@@ -908,7 +941,9 @@ function updateCommand(dt) {
 
 function updateAim(dt) {
   aimValid = false;
-  if (aiming && !commandMode && raymarchCursor(aimPoint)) aimValid = true;
+  // Pick-up (cannon null) : pas de visée du tout - le clic droit y sert de
+  // torche de contre-feu (voir updateTorch), sans réticule ni balise
+  if (aiming && !commandMode && car.cannon && raymarchCursor(aimPoint)) aimValid = true;
   aimRing.visible = aimValid;
   aimBeacon.grp.visible = aimValid;
   // Chaque lance vise avec sa propre élévation balistique. Un renfort avec un
@@ -937,10 +972,14 @@ function updateAim(dt) {
     aimBeacon.chevron.position.y = hover - 0.78;
     aimBeacon.stem.position.y = hover * 0.5;
     aimBeacon.stem.scale.y = hover;
-    aimTruck(car, aimPoint);
-    if (firing) fireTruck(car);
+    // Le pick-up n'a pas de lance (cannon null) : la visée ne sert alors
+    // qu'à diriger les lances des renforts (boucle convoy ci-dessous)
+    if (car.cannon) {
+      aimTruck(car, aimPoint);
+      if (firing) fireTruck(car);
+    }
   } else {
-    car.updateCannon(dt, null); // retour au repos, buse vers l'avant
+    car.updateCannon(dt, null); // retour au repos, buse vers l'avant (no-op sans lance)
   }
   convoy.forEach((t) => {
     // L'alignement n'est exigé que pour OUVRIR le feu (acquisition) ; ensuite
@@ -969,6 +1008,33 @@ function updateAim(dt) {
   });
   updateOrderMarkers(dt);
   water.update(dt);
+}
+
+// --- Contre-feu : torche du pick-up (CLIC DROIT MAINTENU - la visée lance
+// n'existe pas sur ce véhicule). Dépose un feu CONTRÔLÉ derrière le
+// véhicule tous les ~4 m parcourus (ou toutes les 0,6 s à l'arrêt) : la
+// bande pré-brûlée qui reste est sans combustible, le vrai feu s'y arrête.
+// Par vent soutenu, un allumage peut échapper (voir fire.igniteControlled)
+// - à utiliser au bon moment, du bon côté. ---
+let torchDist = 4;  // accumulateurs pleins : la première goutte part de suite
+let torchTime = 0.6;
+function updateTorch(dt) {
+  const active = car.model === 'pickup' && !commandMode && aiming;
+  car.setTorch(active); // flamme du chalumeau arrière
+  if (!active) { torchDist = 4; torchTime = 0.6; return; }
+  torchDist += car.speed * dt;
+  torchTime += dt;
+  if (torchDist >= 4 || torchTime >= 0.6) {
+    torchDist = 0;
+    torchTime = 0;
+    // UNE goutte : bande d'une seule cellule, pas plus large que le pick-up
+    // à l'œil. L'étanchéité aux diagonales est garantie par le pont
+    // 4-connexe de fire.igniteControlled.
+    fire.igniteControlled(
+      car.pos.x - Math.sin(car.heading) * 3.4,
+      car.pos.z - Math.cos(car.heading) * 3.4,
+    );
+  }
 }
 
 // Marqueurs au sol : anneau blanc sous le renfort sélectionné, bleu sur sa
@@ -1124,6 +1190,8 @@ function updateHUD(dt) {
   hudState.commandMode = commandMode;
   hudState.tool = cmdTool;
   hudState.aiming = aiming;
+  hudState.vehicle = car.model; // le pick-up affiche torche au lieu de lance
+  hudState.troopsOut = troops.deployed; // libellé du clic droit du VTP
   hudState.convoyActive = convoy.active;
   hudState.escortHeld = heldEscort() !== null;
   hudState.camYaw = camYaw;
@@ -1290,6 +1358,7 @@ let aiCanadairEnabled = true;
 
 function applySetting(key) {
   switch (key) {
+    case 'vehicle': car.setModel(settings.vehicle); break;
     case 'ambiance': applyAmbiance(settings.ambiance); break;
     case 'wind': fire.windMode = settings.wind; break;
     case 'autoFire': fire.autoSpawn = settings.autoFire; break;
@@ -1351,6 +1420,55 @@ function respawnBiome(b) {
 const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; audio.setPaused(p); });
 for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeCount', 'renderScale', 'ao', 'shadowHigh', 'msaa', 'volMaster']) applySetting(k);
 
+// --- Chauffe complète au lancement (anti-freeze, comme l'écran
+// « compilation des shaders » des vrais jeux) ---
+// Deux sources de hitch en partie : (1) three.js recompile TOUS les
+// matériaux quand le nombre de lumières visibles change, (2) le premier
+// rendu d'un objet uploade ses géométries/textures au GPU et compile son
+// matériau d'ombre. On rend donc ICI de vraies frames de chaque
+// configuration : les trois véhicules du joueur (gyros allumés pour uploader
+// leurs rotors), puis l'unité de renfort visible. Tout est prêt avant la
+// première frame de jeu ; les meshes des véhicules sont ensuite mis en cache
+// (setModel) donc plus jamais reconstruits.
+{
+  // Le projecteur de phares reste visible en permanence sur le joueur et ses
+  // escortes (update() ne module que l'intensité) : on reflète cet état
+  // AVANT de chauffer pour que les comptes de lumières collent au jeu réel.
+  car._spot.visible = true;
+  while (convoy.pool.length < Math.max(1, convoy.desiredCount)) convoy._makeTruck();
+  // Renforts DANS le champ de la caméra le temps de la chauffe : leurs
+  // géométries montent au GPU (un mesh cullé n'est jamais uploadé) et la
+  // configuration d'éclairage « unité déployée » est compilée. Ils sont
+  // ensuite masqués (dernière frame = configuration de base).
+  for (const t of convoy.pool) {
+    t._spot.visible = true;
+    t.mesh.visible = true;
+    t.placeAt(car.pos.x, car.pos.z + 6, 0);
+  }
+  const bootModel = car.model;
+  const wasBeacons = car.beaconsOn;
+  if (!wasBeacons) car.toggleBeacons(); // miroirs visibles → buffers uploadés
+  for (const m of ['ccf', 'pickup', 'vtp']) {
+    car.setModel(m);
+    if (car.torchFx) car.torchFx.group.visible = true; // flamme uploadée aussi
+    composer.render(); // vraie frame : programmes + ombres + uploads GPU
+    if (car.torchFx) car.torchFx.group.visible = false;
+  }
+  car.setModel(bootModel);
+  if (!wasBeacons) car.toggleBeacons();
+  for (const t of convoy.pool) { t.mesh.visible = false; t.parked = true; }
+  composer.render(); // configuration de base (sans renforts)
+}
+
+// Tout est généré et chauffé : l'écran de chargement s'efface en fondu
+{
+  const boot = document.getElementById('boot');
+  if (boot) {
+    boot.classList.add('done');
+    setTimeout(() => boot.remove(), 500);
+  }
+}
+
 // --- Boucle principale ---
 const clock = new THREE.Clock();
 
@@ -1376,6 +1494,10 @@ function loop() {
     updateCommand(dt);
     updateAICanadair(dt);
     updateAim(dt);
+    updateTorch(dt);
+    troops.update(dt, fire, car);
+    // Porte coulissante asservie à l'équipe : ouverte dès qu'elle est dehors
+    if (car.model === 'vtp') car.doorOpen = troops.doorOpen();
     fire.travel = distance;
     fire.update(dt, worldTime, car.pos);
     updateFireAtmosphere(dt);

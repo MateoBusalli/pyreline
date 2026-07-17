@@ -32,13 +32,25 @@ export class Brigade {
     t.topSpeedMul = 1.12;
     t.ghost = true; // traverse les obstacles (anti-blocage IA)
     // Pas de PointLights sur la brigade : les gyros restent émissifs
-    for (const L of t.beacons.lights) L.removeFromParent();
+    for (const L of t.beacons.lights) {
+      if (L.target) L.target.removeFromParent(); // flashs de calandre = spots
+      L.removeFromParent();
+    }
     t.beacons.lights.length = 0;
     for (const s of t.beacons.sweeps) {
       s.target.removeFromParent();
       s.removeFromParent();
     }
     t.beacons.sweeps.length = 0;
+    // Idem pour les lumières de parité (inertes, servent au joueur seulement)
+    for (const p of t.beacons.pads || []) {
+      if (p.target) p.target.removeFromParent();
+      p.removeFromParent();
+    }
+    if (t.beacons.pads) t.beacons.pads.length = 0;
+    // Et le projecteur de phares : jamais utilisé par la brigade
+    t._spot.target.removeFromParent();
+    t._spot.removeFromParent();
     t.aiWater = new THREE.Vector3();
     t.aiHasWater = false;
     t.aiLance = false;

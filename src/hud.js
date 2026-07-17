@@ -414,7 +414,6 @@ export class Hud {
         r.push(['Clic D', 'foudre → départ de feu']);
       }
       r.push(
-        ['F', 'départ de feu (test)'],
         ['Clic G glissé', 'déplacer la vue'],
         ['Molette', 'zoom'],
         ['Molette clic / Ctrl+clic', 'annuler'],
@@ -426,12 +425,21 @@ export class Hud {
       ['Espace', 'frein à main'],
       ['Clic G glissé', 'orbiter la caméra'],
       ['Molette', 'zoom'],
-      ['Clic D (tenir)', 'viser la lance'],
     ];
-    if (s.aiming) r.push(['Clic G', 'arroser']);
+    // Pick-up : pas de lance - le clic droit tient la torche de contre-feu.
+    // VTP : ni lance ni torche, mais la porte coulissante (O).
+    if (s.vehicle === 'pickup') {
+      r.push(['Clic D (tenir)', 'torche : contre-feu']);
+    } else if (s.vehicle === 'vtp') {
+      r.push(['Clic D', s.troopsOut ? "rappeler l'équipe au sol" : 'déployer l’équipe (tranchée coupe-feu)']);
+    } else {
+      r.push(['Clic D (tenir)', 'viser la lance']);
+    }
+    if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp') r.push(['Clic G', 'arroser']);
     // R fait « rappel » quand on tient A/E (montré sur le talkie) ; sinon il
     // remet le camion sur le chemin
     if (!(s.convoyActive && s.escortHeld)) r.push(['R', 'retour au chemin']);
+    r.push(['Tab (tenir)', 'changer de véhicule']);
     r.push(['H', 'masquer les commandes']);
     return r;
   }

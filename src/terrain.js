@@ -353,10 +353,12 @@ function vertexColor(wx, wz, h, ny, jitter) {
   // rien ne détonne au bord (ni vert ni brun sombre)
   const t = 1 - smoothstep(RIBBON_HALF - 1.2, RIBBON_HALF + 0.4, roadDist(wx, wz));
   if (t > 0) tmpColor.lerp(cDirt, t * 0.9);
-  // Zones incendiées : le sol vire à la cendre, par-dessus tout le reste
+  // Zones incendiées : le sol vire à la cendre, par-dessus tout le reste.
+  // sc >= 2 : tranchée coupe-feu → terre retournée brune, pas cendre
   if (scorchAt) {
     const sc = scorchAt(wx, wz);
-    if (sc > 0) tmpColor.lerp(cChar, Math.min(1, sc) * 0.85);
+    if (sc >= 2) tmpColor.lerp(cDug, 0.85);
+    else if (sc > 0) tmpColor.lerp(cChar, Math.min(1, sc) * 0.85);
   }
   tmpColor.offsetHSL(0, 0, (jitter - 0.5) * 0.035);
   return tmpColor;
@@ -588,6 +590,9 @@ function vary(rng, base) {
   c.offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.12, (rng() - 0.5) * 0.07);
   return c;
 }
+
+// Terre fraîchement RETOURNÉE (tranchée coupe-feu) : plus sombre que la piste
+const cDug = new THREE.Color('#8f6b45');
 
 // --- Piste de terre : ruban détaillé qui épouse le relief creusé ---
 const cDirt = new THREE.Color('#b8925c'); // terre claire : la piste tranche sur le vert
@@ -1273,6 +1278,70 @@ export class ChunkManager {
             const dx = arr[o + 12] - x, dz = arr[o + 14] - z;
             if (dx * dx + dz * dz > r2) continue;
             if (arr[o] === 0 && arr[o + 5] === 0) continue; // déjà rasé
+            arr[o] = arr[o + 1] = arr[o + 2] = 0;
+            arr[o + 4] = arr[o + 5] = arr[o + 6] = 0;
+            arr[o + 8] = arr[o + 9] = arr[o + 10] = 0;
+            gt = true;
+          }
+          if (gt) gm.instanceMatrix.needsUpdate = true;
+        }
+      }
+    }
+  }
+
+  // Tranchée coupe-feu (équipe au sol) : bande de terre RETOURNÉE brune,
+  // herbe/buissons/cultures arrachés - même mécanique que scorch() mais vers
+  // la terre fraîche, et les troncs ne sont PAS touchés (on creuse, on ne
+  // brûle pas). Les chunks rechargés retrouvent l'état via scorchAt (>= 2).
+  dig(x, z, r) {
+    const r2 = r * r;
+    const cx0 = Math.round((x - r) / CHUNK_SIZE), cx1 = Math.round((x + r) / CHUNK_SIZE);
+    const cz0 = Math.round((z - r) / CHUNK_SIZE), cz1 = Math.round((z + r) / CHUNK_SIZE);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const key = `${cx},${cz}`;
+        const entry = this.chunks.get(key);
+        if (entry) {
+          // Sol : fondu vers la terre retournée, bord un peu adouci
+          const pos = entry.ground.geometry.attributes.position;
+          const col = entry.ground.geometry.attributes.color;
+          let touched = false;
+          for (let i = 0; i < pos.count; i++) {
+            const dx = entry.ox + pos.getX(i) - x;
+            const dz = entry.oz + pos.getZ(i) - z;
+            const d2 = dx * dx + dz * dz;
+            if (d2 > r2 * 1.6) continue;
+            const f = 0.9 * (1 - smoothstep(r2 * 0.4, r2 * 1.6, d2));
+            if (f <= 0.02) continue;
+            scorchCol.setRGB(col.getX(i), col.getY(i), col.getZ(i)).lerp(cDug, f);
+            col.setXYZ(i, scorchCol.r, scorchCol.g, scorchCol.b);
+            touched = true;
+          }
+          if (touched) col.needsUpdate = true;
+          // Végétation LÉGÈRE arrachée (feuillage, buissons, cultures) -
+          // les fûts restent debout
+          for (const v of entry.veg) {
+            if (!VANISH_GEOS.has(v.im.geometry)) continue;
+            let mt = false;
+            for (let i = 0; i < v.xs.length; i++) {
+              const dx = v.xs[i] - x, dz = v.zs[i] - z;
+              if (dx * dx + dz * dz > r2) continue;
+              v.im.setMatrixAt(i, ZERO_MAT);
+              mt = true;
+            }
+            if (mt) v.im.instanceMatrix.needsUpdate = true;
+          }
+        }
+        // Herbe rasée (mêmes règles que scorch)
+        const gm = this.grass.get(key);
+        if (gm) {
+          const arr = gm.instanceMatrix.array;
+          let gt = false;
+          for (let i = 0; i < gm.count; i++) {
+            const o = i * 16;
+            const dx = arr[o + 12] - x, dz = arr[o + 14] - z;
+            if (dx * dx + dz * dz > r2) continue;
+            if (arr[o] === 0 && arr[o + 5] === 0) continue;
             arr[o] = arr[o + 1] = arr[o + 2] = 0;
             arr[o + 4] = arr[o + 5] = arr[o + 6] = 0;
             arr[o + 8] = arr[o + 9] = arr[o + 10] = 0;

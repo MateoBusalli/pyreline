@@ -7,6 +7,13 @@
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
+  <!-- Écran de chargement : affiché immédiatement, retiré par main.js une
+       fois le monde généré et les shaders chauffés -->
+  <div id="boot">
+    <div class="boot-title">PYRELINE</div>
+    <div class="boot-sub">Chargement des shaders…</div>
+    <div class="boot-bar"><span></span></div>
+  </div>
   <div id="hud">
     <div id="compass"></div>
     <div id="canadair"></div>

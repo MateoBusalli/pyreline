@@ -3,6 +3,7 @@
 // appliquer le réglage à chaud (ou déclencher un respawn / un rebuild).
 
 export const settings = {
+  vehicle: 'ccf',       // ccf | pickup | vtp : choisi via la roue Tab (les renforts restent en CCF)
   spawnBiome: 'auto',   // auto | plaine | foret | montagne
   ambiance: 'jour',     // jour | doree | crepuscule
   wind: 'auto',         // auto | faible | moyen | fort
@@ -34,7 +35,8 @@ try {
   }
 } catch { /* cache illisible : on repart des défauts */ }
 
-function persist() {
+// Exportée : la roue de véhicule (Tab) persiste aussi son choix
+export function persist() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(settings));
   } catch { /* stockage indisponible (navigation privée…) : tant pis */ }

@@ -41,6 +41,169 @@ const WHEEL_X = 1.2;
 const WHEEL_Z = 1.95;
 const LIFT = 0.35;
 
+// --- Aides géométrie partagées par les constructeurs de véhicules ---
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const rbox = (w, h, d, r = 0.06) => new RoundedBoxGeometry(w, h, d, 2, r);
+const cylX = (r, h, s = 16) => { const g = new THREE.CylinderGeometry(r, r, h, s); g.rotateZ(Math.PI / 2); return g; };
+const cylY = (r, h, s = 16) => new THREE.CylinderGeometry(r, r, h, s);
+const cylZ = (r, h, s = 16) => { const g = new THREE.CylinderGeometry(r, r, h, s); g.rotateX(Math.PI / 2); return g; };
+
+// Hachures jaune/rouge réglementaires (texture générée) - une par véhicule,
+// pour pouvoir libérer la texture quand le mesh est remplacé
+function makeChevronMat() {
+  const chevCanvas = document.createElement('canvas');
+  chevCanvas.width = 256; chevCanvas.height = 128;
+  const ctx = chevCanvas.getContext('2d');
+  ctx.fillStyle = '#d81f27';
+  ctx.fillRect(0, 0, 256, 128);
+  ctx.save();
+  ctx.translate(128, 64);
+  ctx.rotate(-Math.PI / 4);
+  ctx.fillStyle = '#f4c40e';
+  const span = Math.hypot(256, 128);
+  for (let x = -span; x < span; x += 154) ctx.fillRect(x, -span, 77, span * 2);
+  ctx.restore();
+  const chevronTex = new THREE.CanvasTexture(chevCanvas);
+  chevronTex.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map: chevronTex, roughness: 0.5 });
+}
+
+// --- Matériaux PARTAGÉS par toute la flotte (créés UNE fois au chargement du
+// module). Quand le renderer re-hash les matériaux (changement du nombre de
+// lumières), il n'en traverse plus qu'une vingtaine au lieu de centaines
+// (chaque camion créait son propre jeu) : mini-freezes en moins, mémoire en
+// moins. SEULS les matériaux animés PAR UNITÉ restent créés par véhicule :
+// optiques (makeLampMats) et signalisation (makeBeaconMats).
+const M_SHARED = (color, o = {}) => new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.6, ...o });
+const SHARED = {
+  red: M_SHARED('#d81f27', { roughness: 0.5 }),
+  redDark: M_SHARED('#a5161d', { roughness: 0.6 }),
+  white: M_SHARED('#eef1f3', { roughness: 0.45 }),
+  glass: M_SHARED('#2b3a46', { roughness: 0.15, metalness: 0.4, emissive: '#39505f', emissiveIntensity: 0.18 }),
+  glassLit: M_SHARED('#9bc0d6', { roughness: 0.1, metalness: 0.5, emissive: '#6f9bb5', emissiveIntensity: 0.3 }),
+  black: M_SHARED('#16171a', { roughness: 0.9 }),
+  dark: M_SHARED('#26282c', { roughness: 0.8 }),
+  cabin: M_SHARED('#0e0f12', { roughness: 0.95 }), // creux d'habitacle (VTP)
+  steel: M_SHARED('#bfc4ca', { roughness: 0.4, metalness: 0.5 }),
+  steelDark: M_SHARED('#7d828a', { roughness: 0.5, metalness: 0.4 }),
+  yellow: M_SHARED('#f4c40e', { roughness: 0.5 }),
+  amber: M_SHARED('#ffe08a', { emissive: '#ffcf5a', emissiveIntensity: 0.8 }),
+  whiteLens: M_SHARED('#f2f5f7', { emissive: '#dfe7ec', emissiveIntensity: 0.4 }),
+  cream: M_SHARED('#e8e0cd', { roughness: 0.7 }), // tuyau enroulé écru
+  blackDS: M_SHARED('#16171a', { roughness: 0.9, side: THREE.DoubleSide }),
+  glassDS: M_SHARED('#2b3a46', { roughness: 0.15, metalness: 0.4, emissive: '#39505f', emissiveIntensity: 0.18, side: THREE.DoubleSide }),
+};
+
+// Optiques animées PAR UNITÉ (phares/stop/recul pilotés par Car.update -
+// partagées, freiner allumerait les feux de toute la flotte). Le feu de
+// recul reste SÉPARÉ des manomètres/optiques statiques (whiteLens), sinon
+// la marche arrière allumait aussi les cadrans de la pompe.
+function makeLampMats() {
+  return {
+    lens: M_SHARED('#fff6d9', { emissive: '#fff0c0', emissiveIntensity: 0.55 }),
+    redLens: M_SHARED('#e23b2f', { emissive: '#c41f14', emissiveIntensity: 0.35 }),
+    revLens: M_SHARED('#f2f5f7', { emissive: '#dfe7ec', emissiveIntensity: 0.35 }),
+  };
+}
+
+// Hachures réglementaires : une seule texture pour toute la flotte
+let _chevronShared = null;
+function sharedChevronMat() {
+  if (!_chevronShared) _chevronShared = makeChevronMat();
+  return _chevronShared;
+}
+
+// Matériaux de signalisation (gyros, lightbar, LEDs) : créés PAR véhicule,
+// chaque unité anime ses propres intensités. Lentilles opaques givrées -
+// l'animation vient du capot entier qui s'illumine, pas de LEDs visibles.
+function makeBeaconMats() {
+  const frosted = () => new THREE.MeshStandardMaterial({
+    color: '#2d4a7d', roughness: 0.8, emissive: '#4d8dff', emissiveIntensity: 0.04,
+  });
+  return {
+    domeMat: new THREE.MeshStandardMaterial({
+      color: '#2d4a7d', roughness: 0.7, emissive: '#4d8dff', emissiveIntensity: 0.05,
+    }),
+    rotorMat: new THREE.MeshStandardMaterial({
+      color: '#2d4a7d', emissive: '#bcd9ff', emissiveIntensity: 0,
+    }),
+    ledMatA: new THREE.MeshStandardMaterial({ color: '#2d4a7d', emissive: '#4d8dff', emissiveIntensity: 0 }),
+    ledMatB: new THREE.MeshStandardMaterial({ color: '#2d4a7d', emissive: '#4d8dff', emissiveIntensity: 0 }),
+    barLensA: frosted(),
+    barLensB: frosted(),
+  };
+}
+
+// Lance incendie articulée partagée par tous les véhicules : col de cygne
+// fluide. Base fixe (bride boulonnée) → pivot d'azimut (colonne + volant) →
+// pivot d'élévation (boucle + fût + buse). Le jeu oriente les deux pivots vers
+// le point visé, et l'eau part du repère `tip` au bout de la buse.
+function buildMonitor({ red, yellow, black, dark }) {
+  const monitor = new THREE.Group();
+  const part = (geo, mat, x, y, z, rot, parent = monitor) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(m);
+    return m;
+  };
+  // Base fixe : bride ronde + embase + boulons
+  part(cylY(0.15, 0.03, 16), red, 0, 0.015, 0);
+  part(cylY(0.09, 0.06, 12), red, 0, 0.05, 0);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    part(cylY(0.016, 0.045, 6), dark, Math.cos(a) * 0.115, 0.02, Math.sin(a) * 0.115);
+  }
+  // Pivot d'azimut : colonne, bague laiton, grand volant
+  const yawG = new THREE.Group();
+  monitor.add(yawG);
+  part(cylY(0.05, 0.2, 10), red, 0, 0.16, 0, null, yawG);
+  part(cylY(0.062, 0.04, 12), yellow, 0, 0.25, 0, null, yawG);
+  part(cylX(0.065, 0.026, 12), black, -0.08, 0.15, 0, null, yawG);
+  part(cylX(0.018, 0.05, 8), black, -0.065, 0.15, 0, null, yawG);
+  // Pivot d'élévation en tête de colonne : boucle du monitor + fût + buse
+  const pitchG = new THREE.Group();
+  pitchG.position.y = 0.27;
+  yawG.add(pitchG);
+  const pts = [];
+  for (let d = 0; d <= 300; d += 25) {
+    const a = (d * Math.PI) / 180;
+    const ox = Math.min(0.1, (d / 50) * 0.1); // décalage latéral progressif
+    pts.push(new THREE.Vector3(ox, 0.01 + 0.1 * Math.sin(a), -0.1 + 0.1 * Math.cos(a)));
+  }
+  pts.push(new THREE.Vector3(0.1, 0.06, 0.16)); // fût court vers l'avant-haut
+  pts.push(new THREE.Vector3(0.1, 0.14, 0.3));
+  const path = new THREE.CatmullRomCurve3(pts);
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(path, 48, 0.05, 10, false), red);
+  tube.castShadow = true;
+  pitchG.add(tube);
+  part(cylZ(0.065, 0.05, 12), black, 0.1, 0.11, 0.25, [-0.53, 0, 0], pitchG); // bague déflecteur
+  part(cylZ(0.052, 0.14, 12), black, 0.1, 0.17, 0.35, [-0.53, 0, 0], pitchG); // buse noire
+  part(cylX(0.045, 0.024, 10), black, 0.17, 0.01, -0.1, null, pitchG);        // petit volant
+  // Bout de buse : d'ici part l'eau, +Z aligné sur le jet
+  const tip = new THREE.Object3D();
+  tip.position.set(0.1, 0.205, 0.41);
+  tip.rotation.x = -0.53;
+  pitchG.add(tip);
+  return { base: monitor, yaw: yawG, pitch: pitchG, tip };
+}
+
+// Libère géométries, matériaux et textures d'un mesh retiré de la scène
+// (changement de modèle de véhicule à chaud)
+function disposeTree(root) {
+  const mats = new Set();
+  root.traverse((o) => {
+    if (o.isMesh) {
+      o.geometry.dispose();
+      mats.add(o.material);
+    }
+  });
+  for (const m of mats) {
+    if (m.map) m.map.dispose();
+    m.dispose();
+  }
+}
+
 // CCF medium-poly : volumes en RoundedBox (coins chanfreinés), tubes 16 segments,
 // puits de roue fermés. Repère : +Z avant, +X droite, +Y haut.
 function buildTruckMesh() {
@@ -49,30 +212,9 @@ function buildTruckMesh() {
   bodyG.position.y = LIFT;
   truck.add(bodyG);
 
-  const M = (color, o = {}) => new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.6, ...o });
-  const red = M('#d81f27', { roughness: 0.5 });
-  const redDark = M('#a5161d', { roughness: 0.6 });
-  const white = M('#eef1f3', { roughness: 0.45 });
-  const glass = M('#2b3a46', { roughness: 0.15, metalness: 0.4, emissive: '#39505f', emissiveIntensity: 0.18 });
-  const glassLit = M('#9bc0d6', { roughness: 0.1, metalness: 0.5, emissive: '#6f9bb5', emissiveIntensity: 0.3 });
-  const black = M('#16171a', { roughness: 0.9 });
-  const dark = M('#26282c', { roughness: 0.8 });
-  const steel = M('#bfc4ca', { roughness: 0.4, metalness: 0.5 });
-  const steelDark = M('#7d828a', { roughness: 0.5, metalness: 0.4 });
-  const yellow = M('#f4c40e', { roughness: 0.5 });
-  const amber = M('#ffe08a', { emissive: '#ffcf5a', emissiveIntensity: 0.8 });
-  const lens = M('#fff6d9', { emissive: '#fff0c0', emissiveIntensity: 0.55 });
-  const redLens = M('#e23b2f', { emissive: '#c41f14', emissiveIntensity: 0.35 });
-  const whiteLens = M('#f2f5f7', { emissive: '#dfe7ec', emissiveIntensity: 0.4 });
-  // Feux de recul : matériau SÉPARÉ des manomètres/optiques statiques, sinon
-  // passer la marche arrière allumait aussi les cadrans de la pompe
-  const revLens = M('#f2f5f7', { emissive: '#dfe7ec', emissiveIntensity: 0.35 });
+  const { red, redDark, white, glass, glassLit, black, dark, steel, steelDark, yellow, amber, whiteLens, cream } = SHARED;
+  const { lens, redLens, revLens } = makeLampMats();
 
-  const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
-  const rbox = (w, h, d, r = 0.06) => new RoundedBoxGeometry(w, h, d, 2, r);
-  const cylX = (r, h, s = 16) => { const g = new THREE.CylinderGeometry(r, r, h, s); g.rotateZ(Math.PI / 2); return g; };
-  const cylY = (r, h, s = 16) => new THREE.CylinderGeometry(r, r, h, s);
-  const cylZ = (r, h, s = 16) => { const g = new THREE.CylinderGeometry(r, r, h, s); g.rotateX(Math.PI / 2); return g; };
   const add = (geo, mat, x, y, z, rot, shadow = true) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
@@ -83,23 +225,7 @@ function buildTruckMesh() {
   };
 
   // --- Hachures jaune/rouge ---
-  const chevCanvas = document.createElement('canvas');
-  chevCanvas.width = 256; chevCanvas.height = 128;
-  {
-    const ctx = chevCanvas.getContext('2d');
-    ctx.fillStyle = '#d81f27';
-    ctx.fillRect(0, 0, 256, 128);
-    ctx.save();
-    ctx.translate(128, 64);
-    ctx.rotate(-Math.PI / 4);
-    ctx.fillStyle = '#f4c40e';
-    const span = Math.hypot(256, 128);
-    for (let x = -span; x < span; x += 154) ctx.fillRect(x, -span, 77, span * 2);
-    ctx.restore();
-  }
-  const chevronTex = new THREE.CanvasTexture(chevCanvas);
-  chevronTex.colorSpace = THREE.SRGBColorSpace;
-  const chevronMat = new THREE.MeshStandardMaterial({ map: chevronTex, roughness: 0.5 });
+  const chevronMat = sharedChevronMat();
   const addChevron = (w, h, x, y, z, rotY = 0) => {
     const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), chevronMat);
     p.position.set(x, y, z);
@@ -305,7 +431,6 @@ function buildTruckMesh() {
   for (let r = 0; r < 6; r++) add(box(0.26, 0.04, 0.04), steel, -0.85, 2.78, -2.5 + r * 0.38, null, false);
 
   // ===== FACE ARRIÈRE type Sides : double dévidoir + collecteur de pompe =====
-  const cream = M('#e8e0cd', { roughness: 0.7 }); // tuyau enroulé écru
   // Châssis support des dévidoirs
   add(cylX(0.03, 2.0, 10), steel, 0, 2.2, -3.2, null, false);
   for (const px of [-1.0, 0, 1.0]) add(cylY(0.03, 1.0, 8), steel, px, 1.7, -3.2, null, false);
@@ -344,88 +469,17 @@ function buildTruckMesh() {
   add(box(1.7, 0.05, 0.3), steel, 0, 0.8, -3.28, null, false);
   add(box(0.44, 0.16, 0.04), white, 0, 0.58, -3.42, null, false);
 
-  // ===== LANCE INCENDIE ARTICULÉE : col de cygne fluide, désormais pilotable.
-  // Base fixe (bride boulonnée) → pivot d'azimut (colonne + volant) → pivot
-  // d'élévation (boucle + fût + buse). Le jeu oriente les deux pivots vers le
-  // point visé, et l'eau part du repère `tip` au bout de la buse. =====
-  const cannon = {};
-  {
-    const monitor = new THREE.Group();
-    monitor.position.set(0, 2.75, -0.8);
-    const part = (geo, mat, x, y, z, rot, parent = monitor) => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-      parent.add(m);
-      return m;
-    };
-    // Base fixe : bride ronde + embase + boulons
-    part(cylY(0.15, 0.03, 16), red, 0, 0.015, 0);
-    part(cylY(0.09, 0.06, 12), red, 0, 0.05, 0);
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      part(cylY(0.016, 0.045, 6), dark, Math.cos(a) * 0.115, 0.02, Math.sin(a) * 0.115);
-    }
-    // Pivot d'azimut : colonne, bague laiton, grand volant
-    const yawG = new THREE.Group();
-    monitor.add(yawG);
-    part(cylY(0.05, 0.2, 10), red, 0, 0.16, 0, null, yawG);
-    part(cylY(0.062, 0.04, 12), yellow, 0, 0.25, 0, null, yawG);
-    part(cylX(0.065, 0.026, 12), black, -0.08, 0.15, 0, null, yawG);
-    part(cylX(0.018, 0.05, 8), black, -0.065, 0.15, 0, null, yawG);
-    // Pivot d'élévation en tête de colonne : boucle du monitor + fût + buse
-    const pitchG = new THREE.Group();
-    pitchG.position.y = 0.27;
-    yawG.add(pitchG);
-    const pts = [];
-    for (let d = 0; d <= 300; d += 25) {
-      const a = (d * Math.PI) / 180;
-      const ox = Math.min(0.1, (d / 50) * 0.1); // décalage latéral progressif
-      pts.push(new THREE.Vector3(ox, 0.01 + 0.1 * Math.sin(a), -0.1 + 0.1 * Math.cos(a)));
-    }
-    pts.push(new THREE.Vector3(0.1, 0.06, 0.16)); // fût court vers l'avant-haut
-    pts.push(new THREE.Vector3(0.1, 0.14, 0.3));
-    const path = new THREE.CatmullRomCurve3(pts);
-    const tube = new THREE.Mesh(new THREE.TubeGeometry(path, 48, 0.05, 10, false), red);
-    tube.castShadow = true;
-    pitchG.add(tube);
-    part(cylZ(0.065, 0.05, 12), black, 0.1, 0.11, 0.25, [-0.53, 0, 0], pitchG); // bague déflecteur
-    part(cylZ(0.052, 0.14, 12), black, 0.1, 0.17, 0.35, [-0.53, 0, 0], pitchG); // buse noire
-    part(cylX(0.045, 0.024, 10), black, 0.17, 0.01, -0.1, null, pitchG);        // petit volant
-    // Bout de buse : d'ici part l'eau, +Z aligné sur le jet
-    const tip = new THREE.Object3D();
-    tip.position.set(0.1, 0.205, 0.41);
-    tip.rotation.x = -0.53;
-    pitchG.add(tip);
-    cannon.base = monitor;
-    cannon.yaw = yawG;
-    cannon.pitch = pitchG;
-    cannon.tip = tip;
-    bodyG.add(monitor);
-  }
+  // ===== LANCE INCENDIE ARTICULÉE (buildMonitor) : posée sur la citerne =====
+  const cannon = buildMonitor({ red, yellow, black, dark });
+  cannon.base.position.set(0, 2.75, -0.8);
+  bodyG.add(cannon.base);
 
   add(cylY(0.018, 0.5, 6), dark, 0.85, 2.95, 1.1, null, false); // antenne
 
-  // ===== SIGNALISATION LUMINEUSE =====
-  // Lentille de gyro opaque (même plastique givré que la lightbar) -
-  // l'animation reste visible : le dôme pulse et un segment balaie l'extérieur
-  const domeMat = new THREE.MeshStandardMaterial({
-    color: '#2d4a7d', roughness: 0.7, emissive: '#4d8dff', emissiveIntensity: 0.05,
-  });
-  // Toutes les optiques bleues partagent la teinte givrée de la lightbar
-  const rotorMat = new THREE.MeshStandardMaterial({
-    color: '#2d4a7d', emissive: '#bcd9ff', emissiveIntensity: 0,
-  });
-  const ledMatA = new THREE.MeshStandardMaterial({ color: '#2d4a7d', emissive: '#4d8dff', emissiveIntensity: 0 });
-  const ledMatB = new THREE.MeshStandardMaterial({ color: '#2d4a7d', emissive: '#4d8dff', emissiveIntensity: 0 });
-  // Capots dépolis de la lightbar : plastique givré bleu foncé, opaque -
-  // les LEDs sont invisibles, c'est tout le demi-capot qui s'illumine.
-  const frosted = (o = {}) => new THREE.MeshStandardMaterial({
-    color: '#2d4a7d', roughness: 0.8, emissive: '#4d8dff', emissiveIntensity: 0.04, ...o,
-  });
-  const barLensA = frosted();
-  const barLensB = frosted();
-  const beacons = { rotors: [], lights: [], domeMat, rotorMat, ledMatA, ledMatB, barLensA, barLensB };
+  // ===== SIGNALISATION LUMINEUSE (matériaux partagés, voir makeBeaconMats) =====
+  const bm = makeBeaconMats();
+  const { domeMat, rotorMat, ledMatA, ledMatB, barLensA, barLensB } = bm;
+  const beacons = { rotors: [], lights: [], mirrors: [], ...bm };
 
   // -- Lightbar fine et carrée, monture blanche assortie à la cage --
   {
@@ -455,10 +509,14 @@ function buildTruckMesh() {
     dome.position.y = 0.085;
     const rotor = new THREE.Group();
     rotor.position.y = 0.085;
-    rotor.visible = false; // le miroir n'existe que gyros allumés
+    // Le rotor reste TOUJOURS visible : il porte le SpotLight balayant, et
+    // masquer une lumière recompile tous les shaders. Seul le MIROIR (mesh)
+    // est masqué gyros éteints.
     const mirror = new THREE.Mesh(gyroMirror, rotorMat);
     mirror.position.z = 0.088;
+    mirror.visible = false;
     rotor.add(mirror);
+    beacons.mirrors.push(mirror);
     g.add(base, dome, rotor);
     bodyG.add(g);
     beacons.rotors.push(rotor);
@@ -479,12 +537,13 @@ function buildTruckMesh() {
   }
 
   // Reflets au sol des gyros, cales sur les VRAIS elements lumineux :
-  // - deux flashs lateraux bas (gauche/droite), synchronises sur le
-  //   double-flash de la lightbar (2 taps a gauche, 2 taps a droite)
+  // - deux flashs au sol devant la calandre, en SPOT dirige vers la piste
+  //   (une PointLight arrosait aussi le nez du camion en bleu)
   for (const sx of [-1, 1]) {
-    const L = new THREE.PointLight('#3f7fff', 0, 18, 1.6);
-    L.position.set(sx * 3.0, 1.2, 2.3);
-    bodyG.add(L);
+    const L = new THREE.SpotLight('#3f7fff', 0, 18, 0.55, 0.9, 1.6);
+    L.position.set(sx * 0.58, 1.4, 3.45);
+    L.target.position.set(sx * 0.95, -1.2, 7.5);
+    bodyG.add(L, L.target);
     beacons.lights.push(L);
   }
   // - un CONE balayant par gyro rotatif, enfant de son rotor : chaque faisceau
@@ -499,6 +558,16 @@ function buildTruckMesh() {
     beacons.sweeps.push(sweep);
   }
   beacons.rotors[1].rotation.y = Math.PI; // les deux faisceaux en opposition
+
+  // Lumière de parité INERTE : le pick-up porte une lampe de torche en plus -
+  // tous les modèles exposent le même compte de lumières pour que changer de
+  // véhicule ne change jamais le nombre de lumières (sinon three.js
+  // recompile tous les shaders → freeze).
+  {
+    const pad = new THREE.PointLight('#000000', 0, 0.1);
+    bodyG.add(pad);
+    beacons.pads = [pad];
+  }
 
   // ===== GARDE-BOUE : arc lisse noir, voûte jointive avec les parois du puits =====
   const archGeo = box(0.52, 0.1, 0.36);
@@ -568,18 +637,855 @@ function buildTruckMesh() {
     wheels.push({ pivot, spin, lx: x, lz: z });
   }
 
-  return { car: truck, wheels, beacons, cannon, lamps: { lens, redLens, revLens } };
+  return { car: truck, wheels, beacons, cannon, lamps: { lens, redLens, revLens }, wheelR: WHEEL_R };
+}
+
+// Pick-up feux de forêts (CCF léger type VLHR) : cabine double, benne avec
+// réservoir amovible + dévidoir + motopompe, lance sur mât, arceau à gyros,
+// pare-buffle. Même repère et même interface que le CCF.
+const P_WHEEL_R = 0.46;
+const P_WHEEL_X = 0.92;
+const P_WHEEL_Z = 1.72;
+
+function buildPickupMesh() {
+  const truck = new THREE.Group();
+  const bodyG = new THREE.Group(); // pas de rehausse : dessiné au ras des roues
+  truck.add(bodyG);
+
+  const { red, redDark, white, glass, glassLit, black, dark, steel, steelDark, yellow, amber, whiteLens, cream } = SHARED;
+  const { lens, redLens, revLens } = makeLampMats();
+
+  const add = (geo, mat, x, y, z, rot, shadow = true) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    m.castShadow = shadow;
+    bodyG.add(m);
+    return m;
+  };
+  const chevronMat = sharedChevronMat();
+  const addChevron = (w, h, x, y, z, rotY = 0) => {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), chevronMat);
+    p.position.set(x, y, z);
+    p.rotation.y = rotY;
+    bodyG.add(p);
+  };
+
+  // ===== CHÂSSIS & DESSOUS =====
+  add(rbox(1.55, 0.28, 4.7, 0.05), dark, 0, 0.62, 0.05);
+  for (const az of [P_WHEEL_Z, -P_WHEEL_Z]) {
+    add(cylX(0.09, 1.8, 10), steelDark, 0, P_WHEEL_R, az);
+    add(cylY(0.18, 0.3, 10), steelDark, 0, P_WHEEL_R, az);
+  }
+  add(cylZ(0.06, 3.2, 8), steelDark, 0, P_WHEEL_R, 0);
+  // Puits de roue fermés : caissons DÉCOUPÉS à la hauteur de l'arche (ils ne
+  // pendent plus sous la caisse), face externe 1 cm DERRIÈRE le flanc
+  // (0.95 < 0.96 : coplanaire avec le capot, ça scintillait en z-fighting).
+  // À l'arrière le caisson s'arrête sous le plancher de benne.
+  for (const s of [-1, 1]) {
+    add(box(0.5, 0.55, 1.3), black, s * 0.7, 0.9, P_WHEEL_Z, null, false);
+    add(box(0.5, 0.42, 1.3), black, s * 0.7, 0.83, -P_WHEEL_Z, null, false);
+  }
+  // Marchepieds sous les portes + bas de caisse noirs (relief du rocker).
+  // Le rocker déborde de 1 cm du flanc (0.98 > 0.97) : coplanaire avec la
+  // caisse il scintillait en z-fighting sous les portes.
+  for (const s of [-1, 1]) {
+    add(box(0.28, 0.05, 1.6), steel, s * 1.0, 0.72, 0.1, null, false);
+    add(box(0.06, 0.16, 1.8), black, s * 0.95, 0.85, 0.02, null, false);
+  }
+
+  // ===== AVANT MONOBLOC : capot plongeant + pente de pare-brise extrudés =====
+  {
+    const prof = new THREE.Shape();
+    // shapeX = -z (le rotateY(π/2) qui suit inverse l'axe)
+    // L'arrière du profil plonge FRANCHEMENT dans la cabine (z 0.85 < face
+    // avant 1.01) et le HAUT du pare-brise finit À L'INTÉRIEUR du congé
+    // avant du pavillon : la pente visible meurt exactement sur l'arrondi du
+    // toit, sans replat qui dépasse ni encoche en creux.
+    prof.moveTo(-0.85, 0.85);  // arrière-bas, noyé dans la cabine
+    prof.lineTo(-2.55, 0.85);  // bas du nez
+    prof.lineTo(-2.55, 1.3);   // haut de calandre
+    prof.lineTo(-1.55, 1.48);  // sommet du capot (léger plongeant)
+    prof.lineTo(-0.94, 2.24);  // haut du pare-brise, DANS le congé du toit
+    prof.lineTo(-0.85, 2.0);   // retour plongeant à l'intérieur du volume
+    prof.closePath();
+    // Un poil plus étroit que la cabine (0.96 < 0.97) : des flancs
+    // exactement coplanaires z-fightaient là où les volumes se recouvrent
+    const frontGeo = new THREE.ExtrudeGeometry(prof, {
+      depth: 1.84, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2,
+    });
+    frontGeo.rotateY(Math.PI / 2);
+    frontGeo.translate(-0.92, 0, 0);
+    const front = new THREE.Mesh(frontGeo, red);
+    front.castShadow = true;
+    bodyG.add(front);
+  }
+  // Vitrage encastré affleurant dans la facette inclinée (pente ≈ 0.68 rad)
+  add(box(1.6, 0.56, 0.06), glass, 0, 1.85, 1.32, [-0.68, 0, 0]);
+  add(box(1.58, 0.1, 0.05), glassLit, 0, 2.01, 1.14, [-0.68, 0, 0]);
+  add(box(0.4, 0.03, 0.05), black, -0.4, 1.56, 1.51, [-0.68, 0, 0], false); // essuie-glaces
+  add(box(0.4, 0.03, 0.05), black, 0.4, 1.56, 1.51, [-0.68, 0, 0], false);
+  // Bossage de capot : léger relief central posé sur la pente du capot
+  add(rbox(0.8, 0.09, 0.95, 0.03), red, 0, 1.46, 2.05, [0.178, 0, 0]);
+  // Répétiteurs latéraux ambre sur les flancs d'aile avant
+  add(box(0.04, 0.06, 0.14), amber, -0.98, 1.15, 2.3, null, false);
+  add(box(0.04, 0.06, 0.14), amber, 0.98, 1.15, 2.3, null, false);
+  // Fenêtres triangulaires de custode : triangle vitré à la base de chaque
+  // montant de pare-brise, cadre noir + vitre en retrait (bord avant incliné
+  // comme le pare-brise)
+  {
+    const { blackDS, glassDS } = SHARED;
+    const tri = (m, p1, p2, p3) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([...p1, ...p2, ...p3], 3));
+      g.computeVertexNormals();
+      bodyG.add(new THREE.Mesh(g, m));
+    };
+    // Petit triangle de custode ALIGNÉ sur la vitre de porte (bas à ~1.68,
+    // haut à ~2.05) : bord avant parallèle à la pente du pare-brise, il ne
+    // mange plus tout le montant
+    for (const s of [-1, 1]) {
+      tri(blackDS, [s * 0.978, 1.62, 1.2], [s * 0.978, 1.62, 0.84], [s * 0.978, 2.1, 0.88]);
+      tri(glassDS, [s * 0.985, 1.68, 1.1], [s * 0.985, 1.68, 0.9], [s * 0.985, 2.0, 0.93]);
+    }
+  }
+  // Prise d'air (snorkel) le long du montant droit : tube incliné suivant la
+  // pente du pare-brise, colliers de fixation, coude et tête d'admission
+  // tournée vers l'avant avec lamelles et capuchon
+  add(cylY(0.055, 0.95, 10), dark, 1.0, 1.82, 1.3, [-0.68, 0, 0]);
+  add(cylY(0.07, 0.06, 10), steelDark, 1.0, 1.63, 1.46, [-0.68, 0, 0]);  // colliers
+  add(cylY(0.07, 0.06, 10), steelDark, 1.0, 2.01, 1.14, [-0.68, 0, 0]);
+  add(cylY(0.06, 0.14, 10), dark, 1.0, 2.26, 0.97);                      // coude vertical
+  add(rbox(0.14, 0.24, 0.18, 0.03), dark, 1.0, 2.4, 0.97);               // tête d'admission
+  add(box(0.1, 0.15, 0.03), black, 1.0, 2.41, 1.07, null, false);        // bouche avant
+  for (let i = 0; i < 3; i++) {
+    add(box(0.08, 0.02, 0.03), steelDark, 1.0, 2.36 + i * 0.05, 1.075, null, false); // lamelles
+  }
+  add(rbox(0.12, 0.04, 0.16, 0.01), steelDark, 1.0, 2.54, 0.97, null, false); // capuchon
+
+  // ===== CABINE DOUBLE =====
+  add(rbox(1.94, 1.5, 1.98, 0.09), red, 0, 1.56, 0.02);
+  // Nervures longitudinales du pavillon (le toit n'est plus une dalle plate),
+  // arrêtées avant le gyro et avant les congés du toit
+  for (const rx of [-0.45, 0, 0.45]) {
+    add(rbox(0.14, 0.025, 1.3, 0.01), red, rx, 2.315, -0.2, null, false);
+  }
+  // Portes (2 par flanc) : rainure + panneau affleurant + vitre encadrée.
+  // Reculées pour ne pas mordre sur le porte-pare-brise, et vitres contenues
+  // DANS le panneau de porte (elles ne débordent plus sur le pavillon).
+  for (const sx of [-1, 1]) {
+    for (const dz of [0.42, -0.5]) {
+      add(box(0.04, 1.3, 0.86), redDark, sx * 0.955, 1.56, dz, null, false);  // rainure de contour
+      add(rbox(0.06, 1.22, 0.78, 0.02), red, sx * 0.975, 1.56, dz);           // panneau de porte
+      add(box(0.05, 0.46, 0.6), black, sx * 0.985, 1.92, dz, null, false);    // cadre de vitre
+      add(box(0.05, 0.38, 0.52), glass, sx * 0.995, 1.92, dz, null, false);   // vitre affleurante
+      add(rbox(0.05, 0.04, 0.18, 0.01), steel, sx * 1.005, 1.36, dz - 0.18, null, false); // poignée
+    }
+    // Rétroviseurs (bras enfoncé dans le montant de pare-brise)
+    add(box(0.2, 0.03, 0.04), dark, sx * 1.04, 2.05, 1.05, null, false);
+    add(rbox(0.1, 0.3, 0.08, 0.02), dark, sx * 1.17, 2.0, 1.06);
+    add(box(0.07, 0.24, 0.02), glassLit, sx * 1.2, 2.0, 1.07, null, false);
+  }
+
+  // ===== CALANDRE, OPTIQUES, PARE-CHOCS =====
+  add(rbox(1.3, 0.38, 0.08, 0.03), dark, 0, 1.05, 2.62, null, false);
+  for (let i = 0; i < 3; i++) add(box(1.22, 0.05, 0.05), steelDark, 0, 0.93 + i * 0.12, 2.66, null, false);
+  add(box(0.14, 0.14, 0.04), steel, 0, 1.08, 2.68, [0, 0, Math.PI / 4], false); // losange
+  for (const sx of [-1, 1]) {
+    add(rbox(0.42, 0.26, 0.08, 0.02), black, sx * 0.72, 1.08, 2.6);
+    add(box(0.2, 0.16, 0.05), lens, sx * 0.66, 1.08, 2.65, null, false);   // phare
+    add(box(0.1, 0.16, 0.05), amber, sx * 0.86, 1.08, 2.65, null, false);  // clignotant
+  }
+  add(rbox(1.98, 0.3, 0.3, 0.05), dark, 0, 0.62, 2.5);                     // pare-chocs
+  addChevron(0.44, 0.26, -0.72, 0.62, 2.66);                               // coins hachurés
+  addChevron(0.44, 0.26, 0.72, 0.62, 2.66);
+  add(box(0.36, 0.12, 0.03), white, 0, 0.62, 2.66, null, false);           // plaque avant
+  add(box(0.06, 0.1, 0.08), red, -0.35, 0.55, 2.66, null, false);          // crochets de remorquage
+  add(box(0.06, 0.1, 0.08), red, 0.35, 0.55, 2.66, null, false);
+
+  // ===== PARE-BUFFLE : deux barres frontales, retours d'angle, treuil =====
+  const JB = box(0.09, 0.09, 0.09);
+  for (const wy of [0.7, 1.1]) {
+    add(cylX(0.045, 1.75), white, 0, wy, 2.78);
+    for (const s of [-1, 1]) {
+      add(cylZ(0.045, 0.4), white, s * 0.88, wy, 2.6, [0, -s * 0.28, 0]);
+      add(JB, white, s * 0.84, wy, 2.78, null, false);
+    }
+  }
+  for (const gx of [-0.5, 0.5]) add(cylY(0.04, 0.62), white, gx, 0.9, 2.8);
+  add(cylZ(0.04, 0.24), white, -0.45, 0.62, 2.62, null, false); // struts au pare-chocs
+  add(cylZ(0.04, 0.24), white, 0.45, 0.62, 2.62, null, false);
+  add(rbox(0.44, 0.22, 0.16, 0.03), dark, 0, 0.88, 2.66);       // treuil
+  add(cylX(0.07, 0.26, 10), steel, 0, 0.88, 2.72);
+
+  // ===== BENNE : parois rouges, ridelle arrière hachurée =====
+  add(box(1.86, 0.1, 1.62), dark, 0, 0.99, -1.76);                        // plancher
+  add(rbox(0.07, 0.55, 1.66, 0.03), red, -0.935, 1.28, -1.76);            // parois latérales
+  add(rbox(0.07, 0.55, 1.66, 0.03), red, 0.935, 1.28, -1.76);
+  add(cylZ(0.03, 1.6, 8), steel, -0.935, 1.57, -1.76, null, false);       // rails supérieurs
+  add(cylZ(0.03, 1.6, 8), steel, 0.935, 1.57, -1.76, null, false);
+  add(rbox(1.86, 0.55, 0.07, 0.03), red, 0, 1.28, -0.98);                 // paroi avant
+  add(rbox(1.8, 0.52, 0.07, 0.03), red, 0, 1.27, -2.55);                  // ridelle
+  addChevron(1.7, 0.42, 0, 1.27, -2.6, Math.PI);
+  add(box(0.02, 0.09, 1.6), yellow, -0.94, 1.12, -1.76, null, false);     // liseré jaune
+  add(box(0.02, 0.09, 1.6), yellow, 0.94, 1.12, -1.76, null, false);
+  // Relief des flancs de benne : nervures verticales + trappe à carburant
+  for (const s of [-1, 1]) {
+    for (const rz of [-1.25, -1.76, -2.27]) {
+      add(box(0.03, 0.4, 0.06), redDark, s * 0.98, 1.28, rz, null, false);
+    }
+  }
+  add(cylX(0.065, 0.03, 10), steelDark, -0.985, 1.32, -1.5, null, false); // trappe carburant
+
+  // ===== UNITÉ D'EXTINCTION SUR LA BENNE =====
+  // Réservoir blanc sanglé + trappe, dévidoir posé dessus, motopompe à l'avant
+  add(rbox(1.4, 0.62, 1.1, 0.06), white, 0, 1.38, -1.95);
+  add(box(1.44, 0.04, 0.06), steelDark, 0, 1.7, -1.6, null, false);       // sangles
+  add(box(1.44, 0.04, 0.06), steelDark, 0, 1.7, -2.3, null, false);
+  add(cylY(0.1, 0.02, 14), steelDark, 0.4, 1.7, -1.75, null, false);      // collerette
+  add(cylY(0.09, 0.05, 14), red, 0.4, 1.71, -1.75);                       // trappe de remplissage
+  // Motopompe : caisson sombre, volants de vanne rouges, manomètre
+  add(rbox(0.55, 0.4, 0.35, 0.04), dark, 0.42, 1.26, -1.2);
+  add(cylZ(0.07, 0.05, 10), red, 0.3, 1.32, -1.4, null, false);
+  add(cylZ(0.07, 0.05, 10), red, 0.55, 1.32, -1.4, null, false);
+  add(cylZ(0.045, 0.04, 10), whiteLens, 0.42, 1.44, -1.38, null, false);
+
+  // ===== PAS DE LANCE : matériel de BRÛLAGE DIRIGÉ à l'avant de benne =====
+  // Torches d'allumage goutte-à-goutte (bidon rouge, bec verseur incliné,
+  // poignée) + jerrican de mélange - c'est l'outil contre-feu du pick-up.
+  for (const tx of [-0.3, 0.0]) {
+    add(cylY(0.09, 0.38, 10), red, tx, 1.28, -1.15);                        // bidon
+    add(cylY(0.095, 0.03, 10), redDark, tx, 1.47, -1.15, null, false);      // col
+    add(cylY(0.02, 0.32, 6), steelDark, tx + 0.1, 1.58, -1.15, [0, 0, -0.5]); // bec verseur
+    add(box(0.12, 0.03, 0.03), steelDark, tx, 1.51, -1.15, null, false);    // poignée
+  }
+  add(rbox(0.34, 0.36, 0.24, 0.03), yellow, 0.55, 1.26, -1.16);             // jerrican
+  add(box(0.2, 0.04, 0.06), steelDark, 0.55, 1.46, -1.16, null, false);
+
+  // ===== ARCEAU derrière la cabine (support gyros + LEDs arrière) =====
+  for (const s of [-1, 1]) {
+    add(cylY(0.05, 1.0), white, s * 0.82, 1.55, -1.06);
+    add(JB, white, s * 0.82, 2.06, -1.06, null, false);
+  }
+  add(cylX(0.05, 1.7), white, 0, 2.06, -1.06);
+
+  add(cylY(0.015, 0.45, 6), dark, 0.78, 2.5, -0.2, null, false); // antenne
+
+  // ===== SIGNALISATION LUMINEUSE (mêmes matériaux/animations que le CCF) =====
+  const bm = makeBeaconMats();
+  const { domeMat, rotorMat, ledMatA, ledMatB, barLensA, barLensB } = bm;
+  const beacons = { rotors: [], lights: [], mirrors: [], ...bm };
+
+  // -- Gyro rotatif UNIQUE au centre-avant du toit : dôme opaque + segment
+  // balayant (pas de lightbar sur le pick-up) - taille intermédiaire --
+  const gyroPlate = cylY(0.12, 0.02, 16);
+  const gyroBase = cylY(0.103, 0.032, 16);
+  const gyroLens = cylY(0.09, 0.072, 16);
+  const gyroMirror = box(0.045, 0.064, 0.036);
+  function addGyro(x, y, z) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.add(new THREE.Mesh(gyroPlate, steelDark));
+    const base = new THREE.Mesh(gyroBase, black);
+    base.position.y = 0.026;
+    const dome = new THREE.Mesh(gyroLens, domeMat);
+    dome.position.y = 0.075;
+    const rotor = new THREE.Group();
+    rotor.position.y = 0.075;
+    // Rotor toujours visible (il porte le SpotLight) - seul le miroir bascule
+    const mirror = new THREE.Mesh(gyroMirror, rotorMat);
+    mirror.position.z = 0.074;
+    mirror.visible = false;
+    rotor.add(mirror);
+    beacons.mirrors.push(mirror);
+    g.add(base, dome, rotor);
+    bodyG.add(g);
+    beacons.rotors.push(rotor);
+  }
+  addGyro(0, 2.31, 0.6);
+
+  // -- LEDs avant : un module de chaque CÔTÉ du treuil, entre les deux
+  // barres du pare-buffle --
+  for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
+    add(box(0.16, 0.14, 0.1), black, sx * 0.4, 0.88, 2.68, null, false);
+    add(box(0.12, 0.09, 0.04), mat, sx * 0.4, 0.88, 2.74, null, false);
+  }
+  // -- LEDs arrière aux extrémités de l'arceau --
+  for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
+    add(box(0.22, 0.09, 0.12), black, sx * 0.72, 2.06, -1.12, null, false);
+    add(box(0.16, 0.05, 0.05), mat, sx * 0.72, 2.06, -1.2, null, false);
+  }
+
+  // Reflets au sol : flashs devant la calandre en SPOT dirige vers la piste
+  // (pas de retour de lumiere sur la carrosserie) + cônes balayants
+  for (const sx of [-1, 1]) {
+    const L = new THREE.SpotLight('#3f7fff', 0, 16, 0.55, 0.9, 1.6);
+    L.position.set(sx * 0.4, 0.95, 2.8);
+    L.target.position.set(sx * 0.75, -1.1, 6.2);
+    bodyG.add(L, L.target);
+    beacons.lights.push(L);
+  }
+  beacons.sweeps = [];
+  for (const rotor of beacons.rotors) {
+    const sweep = new THREE.SpotLight('#4d8dff', 0, 20, 0.5, 0.85, 1.2);
+    sweep.position.set(0, 0.1, 0.2);
+    sweep.target.position.set(0, -2.4, 8);
+    rotor.add(sweep, sweep.target);
+    beacons.sweeps.push(sweep);
+  }
+  // Spot de parité INERTE : un seul gyro ici contre deux sur le CCF/VTP -
+  // même compte de lumières sur tous les modèles (voir CCF)
+  {
+    const pad = new THREE.SpotLight('#000000', 0, 0.1, 0.5);
+    pad.position.set(0, 0.5, 0);
+    bodyG.add(pad, pad.target);
+    beacons.pads = [pad];
+  }
+
+  // ===== FEUX ARRIÈRE + PARE-CHOCS =====
+  for (const sx of [-1, 1]) {
+    add(rbox(0.2, 0.5, 0.08, 0.02), black, sx * 0.82, 1.32, -2.6);
+    add(box(0.14, 0.13, 0.04), redLens, sx * 0.82, 1.47, -2.65, null, false);
+    add(box(0.14, 0.13, 0.04), amber, sx * 0.82, 1.31, -2.65, null, false);
+    add(box(0.14, 0.13, 0.04), revLens, sx * 0.82, 1.15, -2.65, null, false);
+  }
+  add(rbox(1.98, 0.3, 0.28, 0.05), steelDark, 0, 0.6, -2.72);
+  addChevron(1.92, 0.26, 0, 0.6, -2.87, Math.PI);
+  add(box(0.4, 0.14, 0.03), white, 0, 0.6, -2.875, null, false);
+  // Sortie d'échappement + attelage sous le pare-chocs
+  add(cylZ(0.04, 0.55, 8), steelDark, 0.58, 0.42, -2.5, null, false);
+  add(box(0.14, 0.1, 0.14), steelDark, 0, 0.38, -2.78, null, false);
+  add(cylY(0.035, 0.09, 8), steel, 0, 0.44, -2.78, null, false);
+
+  // ===== CHALUMEAU DE CONTRE-FEU : potence sortie du flanc arrière gauche
+  // (platine, bras, tube plongeant, brûleur) et flamme LOW-POLY opaque dans
+  // le style du jeu - deux cônes facettés qui montent du sol vers le brûleur.
+  // N'apparaît que torche active - voir Car.setTorch / update =====
+  const torchFx = (() => {
+    add(box(0.08, 0.06, 0.1), dark, -0.88, 0.88, -2.3, null, false);   // platine
+    add(cylX(0.028, 0.42, 8), steelDark, -1.06, 0.88, -2.3);           // bras
+    add(box(0.06, 0.06, 0.06), dark, -1.26, 0.88, -2.3, null, false);  // coude
+    add(cylY(0.028, 0.46, 8), steelDark, -1.26, 0.66, -2.3);           // tube plongeant
+    add(cylY(0.042, 0.09, 8), dark, -1.26, 0.42, -2.3, null, false);   // brûleur
+    const g = new THREE.Group();
+    g.position.set(-1.26, 0.05, -2.3);
+    const flame = (r, h, color, y) => {
+      const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), new THREE.MeshBasicMaterial({ color }));
+      m.position.y = y;
+      g.add(m);
+      return m;
+    };
+    const outer = flame(0.13, 0.46, '#ff7b1f', 0.23);
+    const inner = flame(0.075, 0.3, '#ffd76a', 0.17);
+    // La lampe vit HORS du groupe togglé : une lumière qui apparaît/disparaît
+    // force la recompilation de tous les shaders (freeze). Elle reste visible
+    // en permanence, éteinte = intensité 0.
+    const light = new THREE.PointLight('#ff7a26', 0, 8, 1.8);
+    light.position.set(-1.26, 0.3, -2.3);
+    bodyG.add(light);
+    g.visible = false;
+    bodyG.add(g);
+    return { group: g, inner, outer, light };
+  })();
+
+  // ===== ÉLARGISSEURS D'AILE + BAVETTES =====
+  // Arc plus large que la caisse (il masque la jonction pneu/carrosserie),
+  // descendu plus bas aux extrémités et FERMÉ par des retombées verticales.
+  const flareGeo = box(0.5, 0.09, 0.3);
+  const flareEnd = box(0.5, 0.2, 0.08);
+  const flapGeo = box(0.34, 0.3, 0.04);
+  // Garnissage intérieur d'arche : bande épaisse sous l'arc qui BOUCHE le
+  // tunnel au-dessus du pneu (on voyait à travers l'arche de part en part).
+  // Entièrement DANS le flanc (0.945 < 0.96) : plus large, elle ressortait
+  // de la carrosserie au-dessus de l'arche. Plus basse à l'arrière pour ne
+  // pas percer le plancher de benne.
+  const linerFront = box(0.39, 0.42, 0.3);
+  const linerRear = box(0.39, 0.3, 0.3);
+  const FR = 0.64;
+  for (const [wx, wz] of [[-P_WHEEL_X, P_WHEEL_Z], [P_WHEEL_X, P_WHEEL_Z], [-P_WHEEL_X, -P_WHEEL_Z], [P_WHEEL_X, -P_WHEEL_Z]]) {
+    const s = Math.sign(wx);
+    const linerGeo = wz > 0 ? linerFront : linerRear;
+    const linerR = wz > 0 ? 0.44 : 0.4;
+    for (let i = 0; i <= 9; i++) {
+      const th = ((12 + i * 17.3) * Math.PI) / 180;
+      const seg = new THREE.Mesh(flareGeo, black);
+      seg.position.set(s * 0.88, P_WHEEL_R + FR * Math.sin(th), wz + FR * Math.cos(th));
+      seg.rotation.x = Math.PI / 2 - th;
+      seg.castShadow = true;
+      truck.add(seg);
+      // En retrait du pneu (face externe 1.02 < flanc de pneu 1.09) : la
+      // garniture bouche le tunnel SANS masquer la roue vue de profil.
+      // Seule la couronne haute est garnie - les segments bas pendaient
+      // sous la caisse en gros blocs noirs.
+      if (i >= 1 && i <= 8) {
+        const lin = new THREE.Mesh(linerGeo, black);
+        lin.position.set(s * 0.755, P_WHEEL_R + linerR * Math.sin(th), wz + linerR * Math.cos(th));
+        lin.rotation.x = Math.PI / 2 - th;
+        truck.add(lin);
+      }
+    }
+    for (const e of [1, -1]) {
+      const end = new THREE.Mesh(flareEnd, black);
+      end.position.set(s * 0.88, P_WHEEL_R + FR * 0.16, wz + e * (FR * 0.96));
+      truck.add(end);
+    }
+    const flap = new THREE.Mesh(flapGeo, black);
+    flap.position.set(s * 0.88, 0.44, wz - FR * 0.95);
+    truck.add(flap);
+  }
+
+  // ===== ROUES =====
+  const tireGeo = cylX(P_WHEEL_R, 0.34, 16);
+  const sidewallGeo = cylX(P_WHEEL_R * 0.78, 0.36, 14);
+  const hubGeo = cylX(0.2, 0.38, 10);
+  const capGeo = cylX(0.09, 0.4, 8);
+  const lugGeo = box(0.36, 0.12, 0.12);
+  const boltGeo = box(0.04, 0.05, 0.05);
+
+  function makeWheel() {
+    const spin = new THREE.Group();
+    const tire = new THREE.Mesh(tireGeo, black); tire.castShadow = true; spin.add(tire);
+    spin.add(new THREE.Mesh(sidewallGeo, dark));
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const lug = new THREE.Mesh(lugGeo, black);
+      lug.position.set(0, Math.sin(a) * P_WHEEL_R, Math.cos(a) * P_WHEEL_R);
+      lug.rotation.x = a;
+      spin.add(lug);
+    }
+    spin.add(new THREE.Mesh(hubGeo, steel));
+    spin.add(new THREE.Mesh(capGeo, steelDark));
+    for (const face of [0.2, -0.2]) {
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const bolt = new THREE.Mesh(boltGeo, steelDark);
+        bolt.position.set(face, Math.sin(a) * 0.13, Math.cos(a) * 0.13);
+        spin.add(bolt);
+      }
+    }
+    return spin;
+  }
+
+  const wheels = [];
+  for (const [x, z] of [[-P_WHEEL_X, P_WHEEL_Z], [P_WHEEL_X, P_WHEEL_Z], [-P_WHEEL_X, -P_WHEEL_Z], [P_WHEEL_X, -P_WHEEL_Z]]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, P_WHEEL_R, z);
+    const spin = makeWheel();
+    pivot.add(spin);
+    truck.add(pivot);
+    wheels.push({ pivot, spin, lx: x, lz: z });
+  }
+
+  // cannon: null - le pick-up n'a pas de lance, son outil est le contre-feu
+  return {
+    car: truck, wheels, beacons, cannon: null, torch: torchFx,
+    lamps: { lens, redLens, revLens }, wheelR: P_WHEEL_R,
+  };
+}
+
+// VTP - Véhicule de Transport de Personnel (silhouette Renault Master
+// pompiers) : GRAND fourgon rouge à toit blanc, liseré jaune de pavillon,
+// chevrons capot et portes arrière, gyros bleus CENTRÉS sur le toit. Portes
+// avant DÉCOUPÉES autour du passage de roue avant, et PORTE COULISSANTE à
+// GAUCHE fonctionnelle (touche O) : jointive à la portière avant fermée, elle
+// se déboîte puis glisse sur son rail en découvrant l'habitacle (Car.update).
+const V_WHEEL_R = 0.46;
+const V_WHEEL_X = 0.98;
+const V_WHEEL_Z = 1.72;
+
+function buildVtpMesh() {
+  const truck = new THREE.Group();
+  const bodyG = new THREE.Group();
+  truck.add(bodyG);
+
+  const { red: body, redDark: bodyDark, yellow, black, dark, cabin, glass, glassLit, steel, steelDark, white, amber } = SHARED;
+  const { lens, redLens, revLens } = makeLampMats();
+
+  const add = (geo, mat, x, y, z, rot, shadow = true) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    m.castShadow = shadow;
+    bodyG.add(m);
+    return m;
+  };
+
+  // ===== CHÂSSIS & PUITS DE ROUE =====
+  add(rbox(1.5, 0.26, 4.9, 0.05), dark, 0, 0.46, 0);
+  for (const az of [V_WHEEL_Z, -V_WHEEL_Z]) add(cylX(0.08, 1.72, 10), steelDark, 0, V_WHEEL_R, az);
+  add(cylZ(0.055, 3.3, 8), steelDark, 0, V_WHEEL_R, 0);
+  for (const s of [-1, 1]) {
+    add(box(0.44, 0.5, 1.3), black, s * 0.72, 0.74, V_WHEEL_Z, null, false);
+    add(box(0.44, 0.5, 1.3), black, s * 0.72, 0.74, -V_WHEEL_Z, null, false);
+  }
+
+  // ===== CORPS MONOBLOC (profil extrudé : nez court + pare-brise + toit) =====
+  {
+    const prof = new THREE.Shape();
+    // shapeX = -z (le rotateY(π/2) qui suit inverse l'axe)
+    prof.moveTo(2.7, 0.6);     // arrière-bas
+    prof.lineTo(-2.62, 0.6);   // bas du nez
+    prof.lineTo(-2.62, 1.26);  // haut de calandre
+    prof.lineTo(-2.16, 1.46);  // capot court
+    prof.lineTo(-1.4, 2.54);   // haut du pare-brise (caisse HAUTE)
+    prof.lineTo(2.7, 2.54);    // toit filant jusqu'à l'arrière
+    prof.closePath();
+    const geo = new THREE.ExtrudeGeometry(prof, {
+      depth: 2.0, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2,
+    });
+    geo.rotateY(Math.PI / 2);
+    geo.translate(-1.0, 0, 0);
+    const m = new THREE.Mesh(geo, body);
+    m.castShadow = true;
+    bodyG.add(m);
+  }
+
+  // ===== PARE-BRISE : facette vitrée encadrée, nettement EN SAILLIE (elle
+  // ne s'enfonce plus dans la tôle - bandeau rouge d'auvent au-dessus) =====
+  const wsR = -0.613;
+  add(box(1.66, 0.82, 0.03), black, 0, 1.96, 1.84, [wsR, 0, 0], false);   // cadre / joint
+  add(box(1.56, 0.74, 0.05), glass, 0, 1.96, 1.87, [wsR, 0, 0]);          // vitre (bien en saillie)
+  add(box(1.54, 0.09, 0.04), glassLit, 0, 2.19, 1.68, [wsR, 0, 0], false); // bandeau pare-soleil
+  add(box(0.46, 0.03, 0.05), black, -0.38, 1.66, 2.05, [wsR, 0, 0], false); // essuie-glaces
+  add(box(0.46, 0.03, 0.05), black, 0.38, 1.66, 2.05, [wsR, 0, 0], false);
+
+  // ===== PORTES AVANT : panneau DÉCOUPÉ qui épouse le passage de roue avant
+  // (plus un simple rectangle) - profil extrudé avec l'arc de l'aile =====
+  const frontDoor = (sx) => {
+    const s = new THREE.Shape();
+    // Panneau RECTANGULAIRE net, arrêté juste avant le passage de roue -
+    // c'est la custode triangulaire au-dessus qui fait la transition vers le
+    // montant incliné (l'ancienne découpe en arc faisait une bosse étrange)
+    s.moveTo(-1.15, 2.24);            // avant-haut
+    s.lineTo(-0.34, 2.24);            // arrière-haut
+    s.lineTo(-0.34, 0.72);            // arrière-bas
+    s.lineTo(-1.15, 0.72);            // avant-bas (au ras de l'arche)
+    s.closePath();
+    const g = new THREE.ExtrudeGeometry(s, {
+      depth: 0.06, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.015, bevelSegments: 1,
+    });
+    g.rotateY(Math.PI / 2);
+    // Face externe FRANCHEMENT devant le flanc (caisse à ±1.04 avec biseau)
+    g.translate(sx < 0 ? -1.06 : 1.0, 0, 0);
+    const m = new THREE.Mesh(g, body);
+    m.castShadow = true;
+    bodyG.add(m);
+  };
+  for (const sx of [-1, 1]) {
+    frontDoor(sx);
+    // Vitre montée avec la porte ; cadre DEVANT le panneau (fini le z-fight)
+    add(box(0.06, 0.7, 0.56), black, sx * 1.08, 1.84, 0.74, null, false);    // cadre de vitre (haute)
+    add(box(0.05, 0.62, 0.48), glass, sx * 1.095, 1.84, 0.74, null, false);  // vitre
+    add(rbox(0.05, 0.04, 0.18, 0.01), steel, sx * 1.1, 1.3, 0.48, null, false); // poignée
+    // Segment de bande jaune CONTENU dans la porte (z 0.34 → 1.15)
+    add(box(0.02, 0.1, 0.74), yellow, sx * 1.082, 0.98, 0.74, null, false);
+    // Rétroviseurs
+    add(box(0.16, 0.03, 0.04), dark, sx * 1.08, 2.04, 1.5, null, false);
+    add(rbox(0.1, 0.3, 0.08, 0.02), dark, sx * 1.18, 2.0, 1.52);
+    add(box(0.07, 0.24, 0.02), glassLit, sx * 1.22, 2.0, 1.53, null, false);
+  }
+  // Custode TRIANGULAIRE à la base du montant (comme le pick-up) : cadre noir
+  // + vitre en retrait, bord avant parallèle à la pente du pare-brise
+  {
+    const { blackDS, glassDS } = SHARED;
+    const tri = (m, p1, p2, p3) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([...p1, ...p2, ...p3], 3));
+      g.computeVertexNormals();
+      bodyG.add(new THREE.Mesh(g, m));
+    };
+    // Élargie jusqu'au bord avant de la porte (z 1.15) : elle comble tout
+    // l'espace entre la portière et le montant incliné
+    for (const s of [-1, 1]) {
+      tri(blackDS, [s * 1.048, 1.66, 1.68], [s * 1.048, 1.66, 1.22], [s * 1.048, 2.2, 1.26]);
+      tri(glassDS, [s * 1.055, 1.72, 1.58], [s * 1.055, 1.72, 1.3], [s * 1.055, 2.08, 1.33]);
+    }
+  }
+
+  // ===== PORTE COULISSANTE à GAUCHE (jointive à la portière avant) =====
+  // Bord avant collé à la portière (z ≈ 0.30), bord arrière ARRÊTÉ avant le
+  // passage de roue arrière (z ≈ -1.06). Poignée côté AVANT. Animée par update.
+  const door = (() => {
+    const g = new THREE.Group();
+    const baseX = -1.05, baseZ = -0.38;
+    g.position.set(baseX, 0, baseZ);
+    const p = (geo, mat, x, y, z, shadow = true) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = shadow;
+      g.add(m);
+      return m;
+    };
+    p(rbox(0.06, 1.52, 1.36, 0.03), body, 0, 1.48, 0);           // panneau (monte près du toit)
+    p(box(0.06, 0.7, 1.02), black, -0.04, 1.84, 0, false);       // cadre de vitre (haute)
+    p(box(0.05, 0.62, 0.94), glass, -0.055, 1.84, 0, false);     // vitre
+    p(rbox(0.05, 0.04, 0.2, 0.01), steel, -0.06, 1.3, 0.5, false); // poignée CÔTÉ AVANT
+    p(box(0.02, 0.1, 1.3), yellow, -0.045, 0.98, 0, false);      // segment de bande jaune (suit la porte)
+    p(box(0.05, 0.1, 0.16), dark, -0.012, 0.74, 0.5, false);     // galets bas
+    p(box(0.05, 0.1, 0.16), dark, -0.012, 0.74, -0.5, false);
+    bodyG.add(g);
+    return { group: g, baseX, baseZ, pop: 0.18 };
+  })();
+  // Renfoncement d'entrée : fond d'habitacle SOMBRE plaqué sur le flanc
+  // (couvre le rouge), banquette suggérée, seuil, jambages - porte ouverte on
+  // lit un intérieur, pas la tôle de la caisse
+  add(box(0.02, 1.5, 1.42), cabin, -1.048, 1.46, -0.38, null, false);  // fond sombre de l'entrée
+  add(box(0.02, 0.5, 1.1), dark, -1.056, 1.06, -0.42, null, false);    // assise de banquette
+  add(box(0.02, 0.55, 1.1), dark, -1.052, 1.62, -0.52, null, false);   // dossier
+  // Seuil RENTRÉ derrière la porte fermée (il ne dépassait dessous en gris),
+  // visible seulement porte ouverte
+  add(box(0.09, 0.1, 1.42), steelDark, -1.0, 0.74, -0.38, null, false);
+  add(box(0.04, 1.52, 0.07), body, -1.05, 1.46, 0.34, null, false);    // pilier B (jambage avant)
+  add(box(0.04, 1.52, 0.07), body, -1.05, 1.46, -1.1, null, false);    // jambage arrière
+  add(box(0.04, 0.08, 1.5), body, -1.05, 2.22, -0.38, null, false);    // linteau haut
+  // Rails de coulissement : le rail bas ne dépasse PLUS devant la porte
+  // fermée (il couvre l'ouverture + la course vers l'arrière seulement)
+  add(cylZ(0.028, 2.6, 8), steelDark, -1.07, 0.68, -1.12, null, false); // rail bas
+  add(cylZ(0.022, 1.6, 8), steel, -1.065, 1.46, -1.7, null, false);    // rail médian (passe SOUS la custode)
+  add(box(0.06, 0.08, 0.08), steelDark, -1.075, 1.46, -2.45, null, false); // support arrière du rail
+  // ===== FLANC ARRIÈRE GAUCHE : custode vitrée haute + panneau de relief =====
+  add(box(0.05, 0.64, 1.28), black, -1.05, 1.9, -1.86, null, false);   // custode (jusqu'au ras du jambage arrière)
+  add(box(0.05, 0.56, 1.2), glass, -1.062, 1.9, -1.86, null, false);
+  // Flanc DROIT : baies d'équipage hautes + ligne de porte gravée
+  // Vitrage : une baie CARRÉE à l'avant + une baie RECTANGULAIRE longue à
+  // l'arrière, séparées par un montant net - mêmes bornes que le flanc
+  // gauche (vitre de porte 0.09..-0.85, custode jusqu'à -2.5)
+  add(box(0.05, 0.7, 0.72), black, 1.05, 1.84, -0.5, null, false);
+  add(box(0.05, 0.62, 0.64), glass, 1.062, 1.84, -0.5, null, false);
+  add(box(0.05, 0.7, 1.4), black, 1.05, 1.84, -1.8, null, false);
+  add(box(0.05, 0.62, 1.32), glass, 1.062, 1.84, -1.8, null, false);
+
+  // ===== LIVRÉE & RELIEF DE PAVILLON : toit blanc SURÉLEVÉ, nervures,
+  // gouttières, casquette de pare-brise, liseré jaune, feu stop =====
+  const chevronMat = sharedChevronMat();
+  add(rbox(2.0, 0.1, 3.9, 0.05), white, 0, 2.57, -0.72);   // pavillon blanc en relief (coiffe la caisse)
+  for (const rx of [-0.66, -0.22, 0.22, 0.66]) {           // nervures embouties du toit
+    add(rbox(0.09, 0.05, 3.4, 0.02), white, rx, 2.64, -0.78, null, false);
+  }
+  for (const s of [-1, 1]) {
+    add(cylZ(0.028, 3.8, 8), steelDark, s * 1.05, 2.46, -0.72, null, false); // gouttière
+    add(box(0.02, 0.07, 3.8), yellow, s * 1.05, 2.32, -0.68, null, false);   // liseré jaune de pavillon
+  }
+  add(box(1.84, 0.07, 0.02), yellow, 0, 2.32, -2.79, null, false); // liseré arrière (contenu dans les battants)
+  add(rbox(1.86, 0.08, 0.24, 0.03), white, 0, 2.51, 1.46);         // casquette au-dessus du pare-brise
+  {
+    // Hachures sur la pente du capot (comme sur les Master SDIS)
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.36), chevronMat);
+    p.position.set(0, 1.42, 2.38);
+    p.rotation.x = -Math.PI / 2 + 0.42;
+    bodyG.add(p);
+  }
+
+  // ===== RELIEF DE FLANC (caisse à ±1.04 : tout est posé au-delà de ±1.05)
+  // Bande jaune rétroréfléchissante pleine longueur (les portes portent leur
+  // propre segment), moulure haute, répétiteurs, réflecteurs, trappe =====
+  add(box(0.02, 0.1, 4.2), yellow, 1.052, 0.98, -0.42, null, false);          // bande jaune basse (flanc droit, continue)
+  // À gauche la bande SAUTE l'ouverture de la porte coulissante (sinon un
+  // tronçon flotte devant le renfoncement quand la porte est ouverte)
+  add(box(0.02, 0.1, 1.3), yellow, -1.052, 0.98, 1.02, null, false);          // segment avant (sous la portière)
+  add(box(0.02, 0.1, 1.4), yellow, -1.052, 0.98, -1.82, null, false);         // segment arrière
+  for (const s of [-1, 1]) {
+    add(box(0.02, 0.05, 4.0), bodyDark, s * 1.048, 2.28, -0.6, null, false);  // moulure haute (sous le liseré)
+    add(box(0.03, 0.06, 0.14), amber, s * 1.055, 1.24, 2.0, null, false);     // répétiteur d'aile avant
+  }
+  // Trappe de carburant : bas de caisse, juste derrière la portière avant
+  // droite, sous la bande jaune
+  add(cylX(0.085, 0.03, 12), steelDark, 1.055, 0.84, -0.52, null, false);
+  add(cylX(0.055, 0.05, 12), steel, 1.062, 0.84, -0.52, null, false);
+
+  // ===== ARRIÈRE : deux battants EN RELIEF, vitres, hachures, feux, détails
+  // (tout posé nettement en saillie de la face pour bien ressortir) =====
+  for (const s of [-1, 1]) {
+    add(rbox(0.92, 1.82, 0.06, 0.03), body, s * 0.47, 1.5, -2.75);           // battant en relief
+    add(box(0.7, 0.5, 0.04), black, s * 0.47, 1.96, -2.79, null, false);     // cadre de vitre haute
+    add(box(0.62, 0.42, 0.04), glass, s * 0.47, 1.96, -2.81, null, false);   // vitre de battant
+    add(rbox(0.05, 0.05, 0.22, 0.01), steel, s * 0.18, 1.18, -2.83, null, false); // poignée verticale
+    // Charnières nettement DEVANT la face du battant (-2.78) : coplanaires
+    // avec elle, elles scintillaient en z-fighting. La charnière haute passe
+    // SOUS le liseré jaune (2.285) pour ne pas le traverser.
+    for (const hy of [2.18, 0.82]) add(box(0.06, 0.16, 0.07), steelDark, s * 0.9, hy, -2.765, null, false);
+  }
+  add(box(0.05, 1.82, 0.1), bodyDark, 0, 1.5, -2.78, null, false);           // jointure centrale (creux)
+  // Bandeau de hachures réglementaires (slab en relief -> toujours visible)
+  add(new THREE.BoxGeometry(1.36, 0.6, 0.05), chevronMat, 0, 0.98, -2.8, null, false);
+  // Feux arrière en tours + gabarits hauts + feu stop surélevé
+  for (const s of [-1, 1]) {
+    add(rbox(0.22, 0.64, 0.1, 0.02), black, s * 0.82, 1.22, -2.8);
+    add(box(0.16, 0.18, 0.05), redLens, s * 0.82, 1.42, -2.86, null, false);
+    add(box(0.16, 0.15, 0.05), amber, s * 0.82, 1.22, -2.86, null, false);
+    add(box(0.16, 0.15, 0.05), revLens, s * 0.82, 1.03, -2.86, null, false);
+    // Feux de gabarit FINS juste au-dessus des battants (haut à 2.41)
+    add(box(0.14, 0.05, 0.06), black, s * 0.86, 2.46, -2.76, null, false);
+    add(box(0.1, 0.032, 0.03), redLens, s * 0.86, 2.46, -2.8, null, false);
+  }
+  add(box(0.54, 0.05, 0.06), black, 0, 2.46, -2.76, null, false);            // boîtier du feu stop (au ras des battants)
+  add(box(0.46, 0.032, 0.03), redLens, 0, 2.46, -2.8, null, false);          // feu stop surélevé
+  // Plaque sur le battant GAUCHE (comme sur les Master)
+  add(box(0.4, 0.13, 0.03), white, -0.45, 0.92, -2.8, null, false);
+  // Pare-chocs + marchepied central, bavettes
+  add(rbox(1.96, 0.3, 0.3, 0.04), black, 0, 0.56, -2.76);                    // pare-chocs
+  add(box(0.8, 0.06, 0.24), steelDark, 0, 0.72, -2.9, null, false);          // marchepied
+  for (const s of [-1, 1]) add(box(0.34, 0.34, 0.03), black, s * 0.88, 0.36, -2.52, null, false); // bavettes
+
+  // ===== AVANT : calandre chromée type Renault + losange, optiques =====
+  add(rbox(1.34, 0.34, 0.06, 0.02), dark, 0, 1.04, 2.66, null, false);
+  for (let i = 0; i < 3; i++) add(box(1.26, 0.04, 0.04), steel, 0, 0.93 + i * 0.11, 2.69, null, false);
+  add(box(0.16, 0.16, 0.04), steel, 0, 1.05, 2.71, [0, 0, Math.PI / 4], false); // losange
+  for (const s of [-1, 1]) {
+    add(rbox(0.44, 0.24, 0.07, 0.02), black, s * 0.7, 1.06, 2.66);
+    add(box(0.22, 0.14, 0.04), lens, s * 0.63, 1.06, 2.7, null, false);
+    add(box(0.1, 0.14, 0.04), amber, s * 0.85, 1.06, 2.7, null, false);
+  }
+  add(rbox(1.96, 0.3, 0.28, 0.04), black, 0, 0.56, 2.62);
+  add(box(0.4, 0.13, 0.03), white, 0, 0.56, 2.77, null, false);
+  // Détails avant : antibrouillards, crochets de remorquage, marchepied
+  for (const s of [-1, 1]) {
+    add(cylZ(0.06, 0.05, 10), lens, s * 0.5, 0.5, 2.76, null, false);        // antibrouillard
+    add(box(0.08, 0.07, 0.1), steelDark, s * 0.74, 0.46, 2.74, null, false); // crochet de remorquage
+  }
+  add(box(0.9, 0.05, 0.16), dark, 0, 0.44, 2.72, null, false);              // marchepied de calandre
+  // UNE seule antenne fouet, sur le pavillon blanc
+  add(cylY(0.012, 0.42, 6), dark, 0.6, 2.78, -1.3, null, false);
+
+  // ===== SIGNALISATION : gyros bleus CENTRÉS sur le pavillon + LEDs =====
+  const bm = makeBeaconMats();
+  const { domeMat, rotorMat, ledMatA, ledMatB } = bm;
+  const beacons = { rotors: [], lights: [], mirrors: [], ...bm };
+  // Gyros à mi-chemin entre l'ancien (minuscule) et le gabarit CCF
+  for (const [gx, gz] of [[0, 0.95], [0, -2.3]]) {
+    const g = new THREE.Group();
+    g.position.set(gx, 2.62, gz);
+    g.add(new THREE.Mesh(cylY(0.12, 0.02, 16), steelDark));
+    const base = new THREE.Mesh(cylY(0.103, 0.032, 16), black);
+    base.position.y = 0.026;
+    const dome = new THREE.Mesh(cylY(0.09, 0.072, 16), domeMat);
+    dome.position.y = 0.075;
+    const rotor = new THREE.Group();
+    rotor.position.y = 0.075;
+    // Rotor toujours visible (il porte le SpotLight) - seul le miroir bascule
+    const mirror = new THREE.Mesh(box(0.045, 0.064, 0.036), rotorMat);
+    mirror.position.z = 0.074;
+    mirror.visible = false;
+    rotor.add(mirror);
+    beacons.mirrors.push(mirror);
+    g.add(base, dome, rotor);
+    bodyG.add(g);
+    beacons.rotors.push(rotor);
+  }
+  beacons.rotors[1].rotation.y = Math.PI; // faisceaux en opposition
+  // LEDs cachées dans la calandre (flash alterné)
+  for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
+    add(box(0.2, 0.05, 0.03), mat, sx * 0.34, 1.08, 2.7, null, false);
+  }
+  // Reflets au sol devant la calandre en SPOT dirige vers la piste (flash
+  // alterné, sans retour de lumiere sur la carrosserie)
+  for (const sx of [-1, 1]) {
+    const L = new THREE.SpotLight('#3f7fff', 0, 14, 0.55, 0.9, 1.6);
+    L.position.set(sx * 0.34, 1.05, 2.72);
+    L.target.position.set(sx * 0.65, -1.1, 6.0);
+    bodyG.add(L, L.target);
+    beacons.lights.push(L);
+  }
+  beacons.sweeps = [];
+  for (const rotor of beacons.rotors) {
+    const sweep = new THREE.SpotLight('#4d8dff', 0, 18, 0.5, 0.85, 1.2);
+    sweep.position.set(0, 0.08, 0.15);
+    sweep.target.position.set(0, -2.1, 7);
+    rotor.add(sweep, sweep.target);
+    beacons.sweeps.push(sweep);
+  }
+  // Lumière de parité INERTE (torche du pick-up) - voir CCF
+  {
+    const pad = new THREE.PointLight('#000000', 0, 0.1);
+    bodyG.add(pad);
+    beacons.pads = [pad];
+  }
+
+  // ===== PASSAGES DE ROUE : vraie ARCHE ouverte comme sur les autres
+  // véhicules - arc noir par-dessus le flanc + garniture en retrait qui
+  // tapisse le tunnel (le trou de roue se lit, la caisse ne le traverse pas)
+  const flareGeo = box(0.4, 0.09, 0.24);
+  const flareEnd = box(0.4, 0.18, 0.08);
+  const linerGeo = box(0.32, 0.3, 0.24);
+  for (const [wx, wz] of [[-V_WHEEL_X, V_WHEEL_Z], [V_WHEEL_X, V_WHEEL_Z], [-V_WHEEL_X, -V_WHEEL_Z], [V_WHEEL_X, -V_WHEEL_Z]]) {
+    const s = Math.sign(wx);
+    for (let i = 0; i <= 8; i++) {
+      const th = ((14 + i * 19) * Math.PI) / 180;
+      const seg = new THREE.Mesh(flareGeo, black);
+      seg.position.set(s * 0.98, V_WHEEL_R + 0.6 * Math.sin(th), wz + 0.6 * Math.cos(th));
+      seg.rotation.x = Math.PI / 2 - th;
+      seg.castShadow = true;
+      truck.add(seg);
+      if (i >= 1 && i <= 7) {
+        const lin = new THREE.Mesh(linerGeo, black);
+        lin.position.set(s * 0.84, V_WHEEL_R + 0.46 * Math.sin(th), wz + 0.46 * Math.cos(th));
+        lin.rotation.x = Math.PI / 2 - th;
+        truck.add(lin);
+      }
+    }
+    for (const e of [1, -1]) {
+      const end = new THREE.Mesh(flareEnd, black);
+      end.position.set(s * 0.98, V_WHEEL_R + 0.09, wz + e * 0.59);
+      truck.add(end);
+    }
+  }
+
+  // ===== ROUES : pneu utilitaire + jante tôle (relief : bande de roulement
+  // FINE, voile de jante ajouré, écrous - plus le look à crampons saillants) =====
+  const tireGeo = cylX(V_WHEEL_R, 0.28, 20);
+  const treadGeo = box(0.26, 0.06, 0.09);            // pavé de bande de roulement (discret)
+  const sidewallGeo = cylX(V_WHEEL_R * 0.86, 0.3, 18);
+  const rimGeo = cylX(V_WHEEL_R * 0.62, 0.32, 14);   // voile de jante tôle
+  const hubGeo = cylX(0.14, 0.34, 12);
+  const capGeo = cylX(0.06, 0.36, 10);
+  const boltGeo = box(0.04, 0.06, 0.06);
+  const makeWheel = () => {
+    const spin = new THREE.Group();
+    const tire = new THREE.Mesh(tireGeo, black); tire.castShadow = true; spin.add(tire);
+    spin.add(new THREE.Mesh(sidewallGeo, dark));
+    // Bande de roulement : petits pavés affleurants (plus des crampons saillants)
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2;
+      const t = new THREE.Mesh(treadGeo, dark);
+      t.position.set(0, Math.sin(a) * V_WHEEL_R, Math.cos(a) * V_WHEEL_R);
+      t.rotation.x = a;
+      spin.add(t);
+    }
+    spin.add(new THREE.Mesh(rimGeo, steelDark));
+    spin.add(new THREE.Mesh(hubGeo, steel));
+    spin.add(new THREE.Mesh(capGeo, steelDark));
+    // Écrous de roue (jante tôle pleine, sans ajours)
+    for (const face of [0.18, -0.18]) {
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const bolt = new THREE.Mesh(boltGeo, steel);
+        bolt.position.set(face, Math.sin(a) * 0.11, Math.cos(a) * 0.11);
+        spin.add(bolt);
+      }
+    }
+    return spin;
+  };
+  const wheels = [];
+  for (const [x, z] of [[-V_WHEEL_X, V_WHEEL_Z], [V_WHEEL_X, V_WHEEL_Z], [-V_WHEEL_X, -V_WHEEL_Z], [V_WHEEL_X, -V_WHEEL_Z]]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, V_WHEEL_R, z);
+    const spin = makeWheel();
+    pivot.add(spin);
+    truck.add(pivot);
+    wheels.push({ pivot, spin, lx: x, lz: z });
+  }
+
+  return {
+    car: truck, wheels, beacons, cannon: null, torch: null, door,
+    lamps: { lens, redLens, revLens }, wheelR: V_WHEEL_R,
+  };
 }
 
 export class Car {
-  constructor(scene) {
-    const { car, wheels, beacons, cannon, lamps } = buildTruckMesh();
-    this.mesh = car;
-    this.wheels = wheels;
-    this.beacons = beacons;
+  constructor(scene, model = 'ccf') {
+    this.scene = scene;
+    this.model = '';
     this.beaconsOn = false;
-    this.cannon = cannon;
-    this.lamps = lamps;
 
     // Phares avant : projecteur reel (active la nuit, sur l'unite du joueur
     // seulement - spotEnabled - pour garder le budget lumieres raisonnable)
@@ -587,10 +1493,8 @@ export class Car {
     // demarre au pare-chocs au lieu d'atterrir 15 m devant
     this.spotEnabled = false;
     this._spot = new THREE.SpotLight('#ffedc0', 0, 34, 0.62, 0.65, 1.1);
-    this._spot.position.set(0, 1.45, 3.4);
     this._spot.target.position.set(0, -2.2, 14);
     this._spot.visible = false;
-    car.add(this._spot, this._spot.target);
 
     // Phares (touche L pour le joueur ; forces la nuit)
     this.lightsOn = false;
@@ -600,7 +1504,6 @@ export class Car {
     this.ghost = false;         // IA : traverse les obstacles (les évite via avoidObstacles, mais ne s'y bloque jamais)
     this._m4 = new THREE.Matrix4();
     this._vt = new THREE.Vector3();
-    scene.add(car);
 
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector2();
@@ -614,6 +1517,9 @@ export class Car {
     this.rpm = GEAR_IDLE;   // régime normalisé (0..~1.1)
     this._shiftT = 0;       // creux de couple pendant un passage de rapport
 
+    this._swap = null;        // animation de transformation en cours (roue Tab)
+    this.onTransform = null;  // hook au moment du swap (pouf de poussière)
+
     this._n = new THREE.Vector3();
     this._slope = new THREE.Vector2();
     this._fwd3 = new THREE.Vector3();
@@ -625,7 +1531,66 @@ export class Car {
     this._pitch = 0;  // assiette lissée
     this._roll = 0;
 
+    this.setModel(model);
     this.reset();
+  }
+
+  // Change le modèle de véhicule à chaud (roue Tab). Chaque modèle n'est
+  // CONSTRUIT QU'UNE FOIS puis mis en cache : re-swapper réutilise le mesh
+  // déjà uploadé au GPU (géométries, textures) - aucun hitch en partie.
+  // Position, cap, phares et gyros sont conservés.
+  setModel(model) {
+    if (this.model === model) return;
+    const wasBeacons = this.beaconsOn;
+    const oldMesh = this.mesh;
+    if (oldMesh) {
+      oldMesh.remove(this._spot, this._spot.target); // le projecteur survit au swap
+      this.scene.remove(oldMesh); // pas de dispose : le build reste en cache
+    }
+    this._builds = this._builds || {};
+    let b = this._builds[model];
+    if (!b) {
+      const build = model === 'pickup' ? buildPickupMesh
+        : model === 'vtp' ? buildVtpMesh
+        : buildTruckMesh;
+      b = build();
+      this._builds[model] = b;
+    }
+    const { car, wheels, beacons, cannon, lamps, wheelR, torch, door } = b;
+    this.model = model;
+    this.mesh = car;
+    this.wheels = wheels;
+    this.beacons = beacons;
+    this.cannon = cannon;
+    this.lamps = lamps;
+    this.wheelR = wheelR;
+    this.torchFx = torch || null; // chalumeau de contre-feu (pick-up seulement)
+    this.torchOn = false;
+    this.doorFx = door || null;   // porte coulissante (VTP seulement)
+    this.doorOpen = false;
+    this._doorT = 0;
+    // Mesh sorti du cache : on remet la porte coulissante en position fermée
+    // (elle a pu rester ouverte au swap précédent)
+    if (this.doorFx) this.doorFx.group.position.set(this.doorFx.baseX, 0, this.doorFx.baseZ);
+    if (this.torchFx) this.torchFx.group.visible = false;
+    // Projecteur avant rattaché au nouveau mesh, à la hauteur de SES phares
+    if (model === 'pickup') this._spot.position.set(0, 1.1, 2.65);
+    else if (model === 'vtp') this._spot.position.set(0, 1.06, 2.62);
+    else this._spot.position.set(0, 1.45, 3.4);
+    car.add(this._spot, this._spot.target);
+    if (oldMesh) {
+      car.position.copy(oldMesh.position);
+      car.quaternion.copy(oldMesh.quaternion);
+      car.visible = oldMesh.visible;
+    }
+    car.scale.set(1, 1, 1); // le cache a pu garder l'échelle du squash
+    this._trk = null; // les traces de roues repartent d'ici (voir tracks.js)
+    // Force l'état ÉTEINT sur le mesh sorti du cache (il a pu être rangé
+    // gyros allumés), puis ré-allume si le véhicule précédent les avait
+    this.beaconsOn = true;
+    this.toggleBeacons();
+    if (wasBeacons) this.toggleBeacons();
+    this.scene.add(car);
   }
 
   reset() {
@@ -651,15 +1616,35 @@ export class Car {
     this.mesh.position.copy(this.pos);
   }
 
+  // Transformation animée (roue Tab) : le camion s'écrase au sol (squash),
+  // le nouveau modèle rejaillit avec un rebond cartoon. Le swap réel du mesh
+  // a lieu au fond de l'écrasement - voir la fin de update().
+  swapTo(model) {
+    if (this._swap) { this._swap.target = model; return; } // en cours : on met à jour la cible
+    if (model === this.model) return;
+    this._swap = { phase: 'out', t: 0, target: model };
+  }
+
   // Force l'état des gyrophares (synchro du convoi sur le camion de tête)
   setBeacons(on) {
     if (this.beaconsOn !== on) this.toggleBeacons();
+  }
+
+  // Torche de contre-feu (pick-up) : allume/éteint le chalumeau arrière
+  setTorch(on) {
+    this.torchOn = on && !!this.torchFx;
+  }
+
+  // Porte coulissante (VTP, touche O) : l'animation vit dans update
+  toggleDoor() {
+    if (this.doorFx) this.doorOpen = !this.doorOpen;
   }
 
   // Oriente la lance vers un point du monde (repos vers l'avant si null).
   // L'azimut se calcule en repère camion, l'élévation est fournie par la
   // balistique du jet - le canon tourne donc réellement vers là où l'eau part.
   updateCannon(dt, targetWorld, elevTarget = 0.53) {
+    if (!this.cannon) { this.cannonAligned = false; return; } // pick-up : pas de lance
     let wantYaw = 0;
     let wantElev = 0.53;
     if (targetWorld) {
@@ -689,7 +1674,9 @@ export class Car {
     const b = this.beacons;
     b.domeMat.emissiveIntensity = this.beaconsOn ? 0.5 : 0.05;
     b.rotorMat.emissiveIntensity = this.beaconsOn ? 3.5 : 0;
-    for (const r of b.rotors) r.visible = this.beaconsOn; // faisceau caché à l'arrêt
+    // Seuls les MIROIRS (meshes) basculent - les rotors restent visibles car
+    // ils portent les SpotLights (masquer une lumière = recompilation shaders)
+    for (const m of b.mirrors) m.visible = this.beaconsOn;
     if (!this.beaconsOn) {
       b.ledMatA.emissiveIntensity = 0;
       b.ledMatB.emissiveIntensity = 0;
@@ -839,14 +1826,14 @@ export class Car {
 
     // Chaque roue colle au sol de son côté : c'est elle qui encaisse les cahots
     const hWheel = [hFL, hFR, hRL, hRR];
-    const spin = (vF * dt) / WHEEL_R;
+    const spin = (vF * dt) / this.wheelR;
     for (let i = 0; i < 4; i++) {
       const w = this.wheels[i];
       const planeY = this.pos.y + this._right3.y * w.lx + this._fwd3.y * w.lz;
       // Débattement borné : +haut faible pour ne jamais percer le garde-boue,
       // -bas plus large pour que la roue reste au sol dans les creux
       const delta = Math.max(-0.5, Math.min(0.12, hWheel[i] - planeY));
-      w.pivot.position.y = WHEEL_R + delta;
+      w.pivot.position.y = this.wheelR + delta;
       if (i < 2) w.pivot.rotation.y = this.steer * 1.5;
       w.spin.rotation.x += spin;
     }
@@ -872,31 +1859,20 @@ export class Car {
       this.beacons.barLensB.emissiveIntensity = 0.06 + (dbl((phase + 0.5) % 1) ? 4.5 : 0);
       // La brigade IA roule sans PointLights (perf) : le tableau peut être vide.
       // TOUS les reflets au sol (flashs lateraux de la lightbar/LED + cones
-      // des gyros rotatifs) ne vivent que de nuit/crepuscule : de jour le
-      // soleil les noie mais ils couteraient quand meme leur part de shading.
-      // visible=false les retire completement du rendu ; les optiques
-      // emissives, elles, flashent toujours sur le camion.
+      // des gyros rotatifs) vivent jour ET nuit - de jour en plus discret,
+      // le soleil fait le reste.
+      // IMPORTANT : on ne touche JAMAIS à .visible sur une lumière - changer
+      // le nombre de lumières visibles force three.js à recompiler tous les
+      // shaders (gros freeze). Éteint = intensité 0, la lumière reste comptée.
+      const refBoost = NIGHT ? 1 : 0.65;
       if (this.beacons.lights.length) {
-        this.beacons.lights[0].visible = NIGHT;
-        this.beacons.lights[1].visible = NIGHT;
-        if (NIGHT) {
-          this.beacons.lights[0].intensity = 10 * (dbl(phase) ? 1.2 : 0.06);
-          this.beacons.lights[1].intensity = 10 * (dbl((phase + 0.5) % 1) ? 1.2 : 0.06);
-        }
+        this.beacons.lights[0].intensity = 24 * refBoost * (dbl(phase) ? 1.2 : 0.06);
+        this.beacons.lights[1].intensity = 24 * refBoost * (dbl((phase + 0.5) % 1) ? 1.2 : 0.06);
       }
-      for (const s of this.beacons.sweeps) {
-        s.visible = NIGHT;
-        s.intensity = NIGHT ? 30 : 0;
-      }
+      for (const s of this.beacons.sweeps) s.intensity = 30 * refBoost;
     } else {
-      for (const L of this.beacons.lights) {
-        L.visible = false;
-        L.intensity = 0;
-      }
-      for (const s of this.beacons.sweeps) {
-        s.visible = false;
-        s.intensity = 0;
-      }
+      for (const L of this.beacons.lights) L.intensity = 0;
+      for (const s of this.beacons.sweeps) s.intensity = 0;
     }
 
     // --- Feux fonctionnels ---
@@ -910,9 +1886,80 @@ export class Car {
     this.lamps.redLens.emissiveIntensity = braking ? 8.0 : (lightsOn ? 1.1 : 0.35);
     this.lamps.revLens.emissiveIntensity = vF < -0.3 ? 3.0 : 0.35;
     this.lamps.lens.emissiveIntensity = lightsOn ? 3.4 : 0.55;
-    // Projecteur avant : fondu doux a l'allumage, unite du joueur seulement
+    // Projecteur avant : fondu doux a l'allumage. Visible = spotEnabled (fixe
+    // par vehicule) et JAMAIS bascule a chaud : un changement du nombre de
+    // lumieres visibles recompilerait tous les shaders (freeze). Eteint,
+    // l'intensite retombe a 0 mais la lumiere reste comptee.
     const wantSpot = lightsOn && this.spotEnabled ? 65 : 0;
     this._spot.intensity += (wantSpot - this._spot.intensity) * Math.min(1, dt * 5);
-    this._spot.visible = this._spot.intensity > 0.5;
+    this._spot.visible = !!this.spotEnabled;
+
+    // Porte coulissante du VTP : déboîtement latéral rapide, puis glissement
+    // vers l'arrière avec un amorti doux (et l'inverse à la fermeture)
+    if (this.doorFx) {
+      const want = this.doorOpen ? 1 : 0;
+      if (this._doorT !== want) {
+        this._doorT = Math.min(1, Math.max(0, this._doorT + Math.sign(want - this._doorT) * dt * 1.4));
+        const t = this._doorT;
+        const pop = Math.min(1, t * 3.5);
+        const s = Math.max(0, (t - 0.28) / 0.72);
+        const slide = s * s * (3 - 2 * s);
+        // Le déboîtement suit le côté de la porte (gauche → -x)
+        this.doorFx.group.position.x = this.doorFx.baseX
+          + Math.sign(this.doorFx.baseX) * pop * (this.doorFx.pop || 0.1);
+        this.doorFx.group.position.z = this.doorFx.baseZ - slide * 1.15;
+      }
+    }
+
+    // Chalumeau de contre-feu : flamme qui lèche, vacille et tournoie
+    // légèrement, avec une lueur orange au sol
+    if (this.torchFx) {
+      const fx = this.torchFx;
+      fx.group.visible = this.torchOn;
+      if (this.torchOn) {
+        const t = this._time;
+        fx.light.intensity = 5 + Math.sin(t * 31) * 1.6 + Math.sin(t * 57) * 1.2;
+        const w = 1 + 0.18 * Math.sin(t * 26) + 0.1 * Math.sin(t * 47);
+        fx.outer.scale.set(w, 1 + 0.3 * Math.sin(t * 33 + 1), w);
+        fx.inner.scale.setScalar(1 + 0.22 * Math.sin(t * 41 + 2));
+        fx.group.rotation.y = t * 2.3;
+      } else {
+        fx.light.intensity = 0;
+      }
+    }
+
+    // --- Transformation de véhicule (roue Tab) : squash → swap → rebond ---
+    // La caisse s'aplatit au sol en s'élargissant (cartoon), le mesh est
+    // remplacé au fond de l'écrasement (masqué par le pouf de poussière),
+    // puis le nouveau modèle repousse avec un léger dépassement élastique.
+    if (this._swap) {
+      const sw = this._swap;
+      sw.t += dt;
+      const OUT = 0.16, IN = 0.34;
+      if (sw.phase === 'out') {
+        const k = Math.min(1, sw.t / OUT);
+        const e = k * k; // ease-in : ça tombe de plus en plus vite
+        this.mesh.scale.set(1 + 0.35 * e, Math.max(0.02, 1 - e), 1 + 0.35 * e);
+        if (k >= 1) {
+          const squashed = this.mesh.scale.clone();
+          this.setModel(sw.target);     // peut être un no-op si cible = modèle courant
+          this.mesh.scale.copy(squashed);
+          this.mesh.position.copy(this.pos);
+          if (this.onTransform) this.onTransform();
+          sw.phase = 'in';
+          sw.t = 0;
+        }
+      } else {
+        const k = Math.min(1, sw.t / IN);
+        // easeOutBack : dépasse un peu la taille finale puis se pose
+        const c1 = 1.70158, c3 = c1 + 1;
+        const e = 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2);
+        this.mesh.scale.set(1 + 0.35 * (1 - e), Math.max(0.02, e), 1 + 0.35 * (1 - e));
+        if (k >= 1) {
+          this.mesh.scale.set(1, 1, 1);
+          this._swap = null;
+        }
+      }
+    }
   }
 }

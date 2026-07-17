@@ -376,7 +376,57 @@ export class FireSystem {
   scorchAt(x, z) {
     const c = this.cells.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`);
     if (!c) return 0;
+    if (c.dug) return 2; // tranchée : terre retournée (brune), pas cendre
     return c.st === 2 ? 1 : c.st === 1 ? 0.7 : 0;
+  }
+
+  // Tranchée coupe-feu (équipe au sol du VTP) : la cellule est mise à NU -
+  // plus de combustible, le feu ne peut ni l'enflammer ni la traverser. Le
+  // pont diagonal garde la ligne 4-connexe (même règle que la torche : une
+  // chaîne en diagonale laisserait le feu 8-voisins se faufiler entre les
+  // coins). `last` = cellule creusée précédente du même sapeur.
+  dig(x, z, last = null) {
+    const ix = Math.floor(x / CELL);
+    const iz = Math.floor(z / CELL);
+    if (last && Math.abs(ix - last.ix) === 1 && Math.abs(iz - last.iz) === 1) {
+      this._digCell(this._cellAt(ix, last.iz));
+    }
+    this._digCell(this._cellAt(ix, iz));
+    return { ix, iz };
+  }
+
+  _digCell(c) {
+    if (c.dug) return;
+    if (c.st === 1) { // on creuse une cellule en feu : étouffée net
+      this.active.delete(c);
+      if (c.flames) {
+        for (const f of c.flames) f.dead = true;
+        c.flames = null;
+      }
+    }
+    c.st = 2;
+    c.dug = true;
+    c.smolder = 0; // la terre nue ne couve pas
+    c.fuel = 0;
+    c.heat = 0;
+    this.wetCells.delete(c);
+    this._wetDirty = true;
+    this.terrain.dig(c.x, c.z, CELL * 0.75);
+  }
+
+  // Noyage des braises (équipe au sol) : coupe la combustion lente autour du
+  // point - les cellules sont purgées au prochain _updateSmolder
+  snuffAt(x, z, r) {
+    let n = 0;
+    for (const c of this.smolder) {
+      const dx = c.x - x;
+      const dz = c.z - z;
+      if (dx * dx + dz * dz <= r * r && c.smolder > 0) {
+        c.smolder = 0;
+        n++;
+      }
+    }
+    return n;
   }
 
   _cellAt(ix, iz) {
@@ -412,19 +462,46 @@ export class FireSystem {
     if (c.st === 0 && c.fuel > 0.05) this._igniteCell(c);
   }
 
-  _igniteCell(c) {
+  // Contre-feu (torche du pick-up) : feu CONTRÔLÉ - flammes basses, vie
+  // courte, et AUCUNE propagation : la bande garde exactement la largeur
+  // déposée par la torche. Le sol laissé derrière est brûlé (st=2), donc
+  // sans combustible : le vrai feu meurt en arrivant dessus. Par vent
+  // soutenu, une cellule peut « échapper » et rallumer en sauvage son
+  // voisin sous le vent (voir _step).
+  igniteControlled(x, z) {
+    const ix = Math.floor(x / CELL);
+    const iz = Math.floor(z / CELL);
+    const c = this._cellAt(ix, iz);
+    // Pont diagonal : la ligne doit rester 4-CONNEXE (une ligne 4-connexe
+    // bloque toute propagation 8-voisins). Sans lui, deux gouttes en
+    // diagonale laisseraient le feu se faufiler entre leurs coins.
+    const last = this._lastTorch;
+    if (last && Math.abs(ix - last.ix) === 1 && Math.abs(iz - last.iz) === 1) {
+      const b = this._cellAt(ix, last.iz);
+      if (b.st === 0 && b.fuel > 0.05) this._igniteCell(b, 1);
+    }
+    if (c.st === 0 && c.fuel > 0.05) this._igniteCell(c, 1);
+    if (c.st !== 0) this._lastTorch = { ix, iz }; // maillon valable (en feu ou déjà brûlé)
+  }
+
+  _igniteCell(c, ctrl = 0) {
     if (this.active.size >= MAX_ACTIVE) return; // st reste 0 : retenté au tick suivant
     c.st = 1;
+    c.ctrl = ctrl; // 0 = feu sauvage ; >0 = brûlage dirigé (couronnes restantes)
     c.heat = 1;
     // Temps de résidence des flammes : l'intérieur du foyer reste en feu pendant
     // que le front avance (zone embrasée, pas un anneau). Court dans l'herbe,
     // TRÈS long en pinède/futaie (le combustible lourd brûle des minutes).
-    c.life = (10 + c.fuel * 54) * (0.85 + Math.random() * 0.3);
+    // Le brûlage dirigé, lui, consume vite sa cellule et s'éteint.
+    c.life = ctrl
+      ? (4 + c.fuel * 9) * (0.85 + Math.random() * 0.3)
+      : (10 + c.fuel * 54) * (0.85 + Math.random() * 0.3);
     this.active.add(c);
     this.wetCells.delete(c);
     this._wetDirty = true;
-    // Le sol noircit dès l'embrasement : le front laisse sa trace derrière lui
-    this.terrain.scorch(c.x, c.z, CELL * 0.8);
+    // Le sol noircit dès l'embrasement : le front laisse sa trace derrière
+    // lui. Trace resserrée pour le brûlage dirigé (bande fine, pas une dalle).
+    this.terrain.scorch(c.x, c.z, CELL * (ctrl ? 0.55 : 0.8));
     // Les flammes visuelles ne sont PAS créées ici : _manageFlames les alloue aux
     // seules cellules proches du joueur (voir FLAME_DIST) et les libère quand on
     // s'éloigne → un foyer hors de vue ne coûte aucune flamme.
@@ -434,16 +511,21 @@ export class FireSystem {
   _allocFlames(c) {
     if (c.flames || this.flames.length >= MAX_FLAMES - 6) return;
     c.flames = [];
-    const n = 2 + (c.fuel > 0.6 ? 1 : 0);
+    const ctrl = c.ctrl > 0; // brûlage dirigé : flammes basses et modestes
+    const n = ctrl ? 2 : 2 + (c.fuel > 0.6 ? 1 : 0);
+    const sc = ctrl ? 0.45 : 0.85; // flammes resserrées sur la ligne de torche
     for (let i = 0; i < n; i++) {
-      const fx = c.x + (Math.random() - 0.5) * CELL * 0.85;
-      const fz = c.z + (Math.random() - 0.5) * CELL * 0.85;
+      const fx = c.x + (Math.random() - 0.5) * CELL * sc;
+      const fz = c.z + (Math.random() - 0.5) * CELL * sc;
       const f = {
         x: fx, y: heightAt(fx, fz), z: fz,
-        s: (0.85 + c.fuel * 1.7) * (0.7 + Math.random() * 0.6),
+        s: (0.85 + c.fuel * 1.7) * (0.7 + Math.random() * 0.6) * (ctrl ? 0.55 : 1),
         // Hauteur : basse dans l'herbe ET les cultures (combustible léger), TRÈS
-        // haute seulement en pinède/futaie (feu de cime, fuel > 0.6).
-        hMul: (1.4 + Math.max(0, c.fuel - 0.6) * 8.5) * (0.8 + Math.random() * 0.5),
+        // haute seulement en pinède/futaie (feu de cime, fuel > 0.6). Le
+        // contre-feu, lui, reste toujours un feu courant au ras du sol.
+        hMul: ctrl
+          ? 1.1 + Math.random() * 0.35
+          : (1.4 + Math.max(0, c.fuel - 0.6) * 8.5) * (0.8 + Math.random() * 0.5),
         seed: Math.random(),
         cell: c, // pour lire l'humidité : les flammes rapetissent sous le jet
         dead: false,
@@ -478,11 +560,12 @@ export class FireSystem {
     // La cellule ne s'éteint pas net : elle passe en COMBUSTION LENTE. La cendre
     // et le sous-bois fument longtemps (les grands feux de Gironde/Landes couvent
     // des heures) → le brûlé reste vivant, il n'y a jamais « plus rien ».
+    // Le brûlage dirigé couve à peine et ne lâche pas de bouffée d'extinction
     if (c.smolder === undefined || c.smolder <= 0) {
-      c.smolder = 25 + c.fuel * 55; // herbe ~40 s, futaie ~80 s
+      c.smolder = c.ctrl ? 5 : 25 + c.fuel * 55; // herbe ~40 s, futaie ~80 s
       this.smolder.push(c);
     }
-    this._spawnSmoke(c.x, c.gy + 1, c.z, 1.4);
+    if (!c.ctrl) this._spawnSmoke(c.x, c.gy + 1, c.z, 1.4);
   }
 
   // Impact d'eau : humidifie les cellules du rayon, éteint ce qui brûle.
@@ -533,6 +616,21 @@ export class FireSystem {
       // Vapeur : une cellule en feu évapore l'eau qu'elle reçoit - un jet
       // qui ne fait que passer ne l'éteindra pas
       if (c.wet > 0) c.wet = Math.max(0, c.wet - TICK * 0.3);
+      // Contre-feu : une cellule de brûlage dirigé ne propage RIEN. Seul
+      // risque : par vent soutenu, une ÉCHAPPÉE rallume en feu SAUVAGE le
+      // voisin le plus sous le vent - rare à vent moyen, probable à fort.
+      if (c.ctrl) {
+        if (Math.random() < TICK * Math.max(0, this.windSpeed - 0.55) * 0.015) {
+          let bi = 0, bd = -Infinity;
+          for (let k = 0; k < 8; k++) {
+            const d = NEIGH[k][0] * this.windX + NEIGH[k][1] * this.windZ;
+            if (d > bd) { bd = d; bi = k; }
+          }
+          const n = this._cellAt(c.ix + NEIGH[bi][0], c.iz + NEIGH[bi][1]);
+          if (n.st === 0 && n.fuel > 0.05) this._igniteCell(n);
+        }
+        continue;
+      }
       const intensity = 0.6 + c.fuel;
       for (let k = 0; k < 8; k++) {
         const [ox, oz, inv] = NEIGH[k];
@@ -717,6 +815,13 @@ export class FireSystem {
         this.smokeCarry -= 1;
         const f = this.flames[Math.floor(Math.random() * count)];
         if (f.cell.wet > 0.5) continue; // une cellule noyée fume à peine
+        // Brûlage dirigé : quasi pas de fumée, et jamais dense - juste de
+        // rares volutes basses et fines (combustible léger, feu propre)
+        if (f.cell.ctrl) {
+          if (Math.random() < 0.88) continue;
+          this._spawnSmoke(f.x, f.y + f.s * 1.2, f.z, 0.5 + Math.random() * 0.3, 0.45, 0.45);
+          continue;
+        }
         // Grosses bouffées émises près de l'axe du foyer → colonne dense et unie
         this._spawnSmoke(
           f.x + (Math.random() - 0.5) * 1.5, f.y + f.s * 1.4, f.z + (Math.random() - 0.5) * 1.5,
@@ -728,7 +833,7 @@ export class FireSystem {
       while (this.emberCarry >= 1) {
         this.emberCarry -= 1;
         const f = this.flames[Math.floor(Math.random() * count)];
-        if (f.cell.wet > 0.3) continue;
+        if (f.cell.wet > 0.3 || (f.cell.ctrl && Math.random() < 0.7)) continue;
         this._spawnEmber(f.x, f.y + f.s * 1.8, f.z, f.s);
       }
     }

@@ -90,13 +90,20 @@ export class Convoy {
   }
 
   // Appelle/renvoie les renforts (touche C). Le nombre suit desiredCount.
+  // Camions inactifs MASQUÉS : leurs lumières sortent du compte du renderer,
+  // qui garde ainsi un shader léger quand l'unité n'est pas là (12 lumières
+  // évaluées par fragment en moins). Le re-hash des matériaux au toggle est
+  // devenu bon marché (matériaux partagés) et les programmes des deux
+  // configurations sont précompilés au chargement.
   toggle(leader) {
     const n = Math.max(1, this.desiredCount);
     while (this.pool.length < n) this._makeTruck();
     this.trucks = this.pool.slice(0, n);
     this.active = !this.active;
     for (const t of this.pool) {
-      t.mesh.visible = this.active && this.trucks.includes(t);
+      const on = this.active && this.trucks.includes(t);
+      t.mesh.visible = on;
+      t.parked = !on;
     }
     if (this.active) this.reform(leader);
   }
