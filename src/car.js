@@ -33,8 +33,11 @@ const GEAR_IDLE = 0;      // régime affiché à l'arrêt : aiguille au repos (0
 // Suspension de caisse : ressort sous-amorti (ça tangue un peu puis se pose),
 // les roues suivent le sol exactement et absorbent le petit relief
 const SUSP_K = 90;        // raideur
-const SUSP_C = 11;        // amortissement (critique ≈ 19 → léger rebond)
-const SUSP_TRAVEL = 0.45; // débattement max de la caisse autour du sol moyen
+const SUSP_C = 13;        // amortissement (critique ≈ 19 → léger rebond)
+// Débattement max de la caisse autour du sol moyen : calé sous le débattement
+// visuel des roues (0.28) - au-delà elles pendaient dans le vide ou
+// s'enterraient dans la piste
+const SUSP_TRAVEL = 0.22;
 
 const WHEEL_R = 0.62;
 const WHEEL_X = 1.2;
@@ -805,11 +808,13 @@ function buildPickupMesh() {
 
   // ===== PARE-BUFFLE : deux barres frontales, retours d'angle, treuil =====
   const JB = box(0.09, 0.09, 0.09);
+  // Retours d'angle DÉPORTÉS à x 0.99 : le boîtier de phare monte à x 0.93
+  // (z 2.56-2.64), des retours à 0.88 traversaient les optiques
   for (const wy of [0.7, 1.1]) {
-    add(cylX(0.045, 1.75), white, 0, wy, 2.78);
+    add(cylX(0.045, 1.9), white, 0, wy, 2.78);
     for (const s of [-1, 1]) {
-      add(cylZ(0.045, 0.4), white, s * 0.88, wy, 2.6, [0, -s * 0.28, 0]);
-      add(JB, white, s * 0.84, wy, 2.78, null, false);
+      add(cylZ(0.045, 0.36), white, s * 0.99, wy, 2.63, [0, -s * 0.3, 0]);
+      add(JB, white, s * 0.92, wy, 2.78, null, false);
     }
   }
   for (const gx of [-0.5, 0.5]) add(cylY(0.04, 0.62), white, gx, 0.9, 2.8);
@@ -1831,9 +1836,14 @@ export class Car {
       const w = this.wheels[i];
       const planeY = this.pos.y + this._right3.y * w.lx + this._fwd3.y * w.lz;
       // Débattement borné : +haut faible pour ne jamais percer le garde-boue,
-      // -bas plus large pour que la roue reste au sol dans les creux
-      const delta = Math.max(-0.5, Math.min(0.12, hWheel[i] - planeY));
-      w.pivot.position.y = this.wheelR + delta;
+      // -bas limité à 0.28 (à -0.5 la roue pendait un demi-mètre sous l'aile,
+      // l'air arrachée du camion)
+      const delta = Math.max(-0.28, Math.min(0.12, hWheel[i] - planeY));
+      // Lissage rapide : la roue avale le cahot sans se téléporter dessus -
+      // collée au relief image par image, elle avait l'air soudée au sol
+      if (w._dy === undefined) w._dy = delta;
+      w._dy += (delta - w._dy) * (1 - Math.exp(-22 * dt));
+      w.pivot.position.y = this.wheelR + w._dy;
       if (i < 2) w.pivot.rotation.y = this.steer * 1.5;
       w.spin.rotation.x += spin;
     }
