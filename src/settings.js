@@ -3,7 +3,7 @@
 // appliquer le réglage à chaud (ou déclencher un respawn / un rebuild).
 
 export const settings = {
-  vehicle: 'ccf',       // ccf | pickup | vtp : choisi via la roue Tab (les renforts restent en CCF)
+  vehicle: 'ccf',       // ccf | pickup | vtp | ambu : choisi via la roue Tab (les renforts restent en CCF)
   spawnBiome: 'auto',   // auto | plaine | foret | montagne
   ambiance: 'jour',     // jour | doree | crepuscule
   wind: 'auto',         // auto | faible | moyen | fort
@@ -12,7 +12,13 @@ export const settings = {
   autoCanadair: true,   // largages Canadair automatiques (sécurité civile)
   canadairCd: 25,       // rechargement des Canadairs (s)
   heliCd: 18,           // rechargement de l'hélico (s)
-  brigadeCount: 6,      // camions du renfort global (B), max 15
+  // Composition du renfort global (B) : liste ORDONNÉE de modèles
+  // ('ccf' | 'pickup' | 'vtp'), l'ordre = l'ordre de la colonne. 9 max
+  // (BRIGADE_MAX) - éditée dans l'onglet Brigade (glisser-déposer).
+  brigadeComp: ['ccf', 'ccf', 'ccf', 'ccf', 'ccf', 'ccf'],
+  // Modèle des 2 escortes de l'unité (touche C) : changé en jeu avec la roue
+  // Tab en maintenant A / E / W (voir main.js), et mémorisé ici
+  convoyComp: ['ccf', 'ccf'],
   grass: true,          // afficher les brins d'herbe
   wheat: true,          // afficher les épis de blé
   volMaster: 80,        // volume général (%)
@@ -20,6 +26,8 @@ export const settings = {
   volAmb: 60,           // volume de l'ambiance : vent, oiseaux, grillons (%)
   renderScale: 100,     // échelle de rendu interne (% de la fenêtre)
   ao: true,             // occlusion ambiante (GTAO, la passe la plus chère)
+  dof: true,            // profondeur de champ (flou du lointain, effet maquette)
+  chromatic: true,      // aberration chromatique (frange de lentille aux bords)
   shadowHigh: true,     // ombres 2048² (sinon 1024²)
   msaa: true,           // anticrénelage MSAA 4× (sinon aucun)
 };
@@ -33,7 +41,33 @@ try {
   for (const k in saved) {
     if (k in settings) settings[k] = saved[k];
   }
+  // Migrations : les anciens réglages (« brigadeCount » puis compteurs
+  // brigadeCcf/Pickup/Vtp) se convertissent en liste de composition
+  if (!Array.isArray(saved.brigadeComp)) {
+    const nC = typeof saved.brigadeCcf === 'number' ? saved.brigadeCcf
+      : typeof saved.brigadeCount === 'number' ? saved.brigadeCount : -1;
+    if (nC >= 0) {
+      const comp = [];
+      for (let i = 0; i < nC; i++) comp.push('ccf');
+      for (let i = 0; i < (saved.brigadePickup || 0); i++) comp.push('pickup');
+      for (let i = 0; i < (saved.brigadeVtp || 0); i++) comp.push('vtp');
+      settings.brigadeComp = comp;
+    }
+  }
 } catch { /* cache illisible : on repart des défauts */ }
+// Assainissement (vieux cache, valeurs inconnues) : types valides, 9 max
+settings.brigadeComp = settings.brigadeComp
+  .filter((m) => m === 'ccf' || m === 'pickup' || m === 'vtp')
+  .slice(0, 9);
+if (settings.brigadeComp.length === 0) settings.brigadeComp = ['ccf'];
+// Escortes de l'unité : exactement 2 modèles valides
+{
+  const ok = ['ccf', 'pickup', 'vtp', 'ambu'];
+  const c = Array.isArray(settings.convoyComp) ? settings.convoyComp : [];
+  settings.convoyComp = [0, 1].map((i) => (ok.includes(c[i]) ? c[i] : 'ccf'));
+}
+// Garde-fou : un vieux cache ne peut pas injecter un modèle de véhicule inconnu
+if (!['ccf', 'pickup', 'vtp', 'ambu'].includes(settings.vehicle)) settings.vehicle = 'ccf';
 
 // Exportée : la roue de véhicule (Tab) persiste aussi son choix
 export function persist() {
@@ -45,6 +79,48 @@ export function persist() {
 const BIOMES = [['auto', 'Aléatoire'], ['plaine', 'Plaine'], ['foret', 'Forêt'], ['montagne', 'Montagne']];
 const WINDS = [['auto', 'Auto'], ['faible', 'Faible'], ['moyen', 'Moyen'], ['fort', 'Fort']];
 const AMBIANCES = [['jour', 'Journée'], ['doree', 'Heure dorée'], ['crepuscule', 'Crépuscule'], ['nuit', 'Nuit']];
+
+const MAX_UNITS = 9; // = BRIGADE_MAX (brigade.js) - pas d'import pour rester léger
+
+// Mini-silhouettes de profil des véhicules (style papier du jeu), roulant
+// vers la droite : cabine à droite, roues à arches, gyrophare bleu, liseré
+// sombre de bas de caisse. Chaque type a une silhouette VRAIMENT distincte :
+// citerne haute (CCF), benne basse découverte (VLHR), fourgon vitré (VTP).
+const svgIco = (inner) => `<svg viewBox="0 0 52 28" class="bg-ico">
+  <g stroke="#5d4530" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round">${inner}</g></svg>`;
+const WHEEL = (cx) => `
+  <path d="M${cx - 5.6} 20.6 a5.6 5.6 0 0 1 11.2 0 z" fill="#8d1d20" stroke="none"/>
+  <circle cx="${cx}" cy="21" r="4" fill="#22242a"/>
+  <circle cx="${cx}" cy="21" r="1.7" fill="#9aa0a8" stroke-width="0.9"/>`;
+const ICON_CCF = svgIco(`
+  <rect x="1.5" y="7.5" width="31" height="12" rx="2" fill="#d8262c"/>
+  <rect x="4" y="9.6" width="21" height="6" rx="3" fill="#f3e7cd"/>
+  <circle cx="20.5" cy="12.6" r="1.5" fill="#e6d3ae" stroke-width="0.9"/>
+  <path d="M32.5 7.5 h7.8 c0.9 0 1.7 0.35 2.3 1 l4.9 5.2 v5.8 h-15 z" fill="#d8262c"/>
+  <path d="M38.6 9.3 h1.5 c0.5 0 0.9 0.2 1.2 0.55 l2.9 3.15 h-5.6 z" fill="#a8d8f0"/>
+  <rect x="1.5" y="16.6" width="46" height="2.9" rx="1.2" fill="#8d1d20" stroke-width="0.9"/>
+  <rect x="26" y="4.6" width="5" height="3" rx="1.2" fill="#2b62c6"/>
+  <path d="M2.5 7.5 v-1.6" stroke-width="1.1"/>
+  ${WHEEL(10.5)}${WHEEL(38.5)}`);
+const ICON_VLHR = svgIco(`
+  <path d="M2 10.6 h2.5 v-1.8 h2 v1.8 h19 v6.6 h-23.5 z" fill="#d8262c"/>
+  <rect x="6.5" y="11.8" width="15" height="4" rx="2" fill="#f3e7cd"/>
+  <path d="M25.5 17.2 v-9 c0-1 0.7-1.7 1.7-1.7 h6.6 c0.9 0 1.7 0.35 2.3 1 l4.9 5.1 v4.6 z" fill="#d8262c"/>
+  <path d="M28.3 8 h4.6 c0.5 0 0.9 0.2 1.2 0.55 l3.4 3.65 h-9.2 z" fill="#a8d8f0"/>
+  <path d="M41 12.4 h5 v4.8 h-4.5 z" fill="#d8262c"/>
+  <path d="M43.8 11.4 v6 M46 12.6 v4.4" stroke="#fff3dd" stroke-width="1.5"/>
+  <rect x="2" y="15.6" width="44" height="1.9" rx="0.9" fill="#8d1d20" stroke-width="0.9"/>
+  <rect x="29.5" y="3.2" width="4.4" height="2.8" rx="1.1" fill="#2b62c6"/>
+  ${WHEEL(11)}${WHEEL(36.5)}`);
+const ICON_VTP = svgIco(`
+  <path d="M2.5 6.5 h35.5 c1 0 1.9 0.4 2.6 1.1 l5.9 5.6 v6 h-46 z" fill="#d8262c"/>
+  <path d="M39.8 8.3 h1.2 c0.5 0 1 0.2 1.3 0.55 l3.6 3.55 h-6.1 z" fill="#a8d8f0"/>
+  <rect x="6" y="8.8" width="10" height="4.6" rx="1.4" fill="#a8d8f0"/>
+  <rect x="19" y="8.8" width="10" height="4.6" rx="1.4" fill="#a8d8f0"/>
+  <path d="M33.5 6.8 v9.4" stroke-width="0.9"/>
+  <rect x="2.5" y="16.2" width="44" height="2.9" rx="1.2" fill="#8d1d20" stroke-width="0.9"/>
+  <rect x="17" y="3.6" width="5" height="3" rx="1.2" fill="#2b62c6"/>
+  ${WHEEL(11.5)}${WHEEL(38)}`);
 
 export class SettingsUI {
   constructor(onChange, onPause) {
@@ -77,27 +153,62 @@ export class SettingsUI {
     const panel = overlay.querySelector('#settingsPanel');
 
     panel.appendChild(this._title('Paramètres'));
-    panel.appendChild(this._select('Biome au départ', BIOMES, 'spawnBiome'));
-    panel.appendChild(this._select('Ambiance', AMBIANCES, 'ambiance'));
-    panel.appendChild(this._select('Force du vent', WINDS, 'wind'));
-    panel.appendChild(this._toggle('Feux spontanés', 'autoFire'));
+
+    // --- Onglets : Partie / Brigade / Graphismes / Audio ---
+    const tabBar = document.createElement('div');
+    tabBar.className = 'settings-tabs';
+    panel.appendChild(tabBar);
+    // Tous les onglets vivent EMPILÉS dans cette grille : le panneau prend la
+    // hauteur du plus grand, et ne bouge donc jamais en naviguant
+    const panesWrap = document.createElement('div');
+    panesWrap.className = 'settings-panes';
+    panel.appendChild(panesWrap);
+    this._panes = {};
+    this._tabBtns = {};
+    const addTab = (id, label) => {
+      const b = document.createElement('button');
+      b.className = 'settings-tab';
+      b.textContent = label;
+      b.addEventListener('click', () => this._showTab(id));
+      tabBar.appendChild(b);
+      const pane = document.createElement('div');
+      pane.className = 'settings-pane';
+      panesWrap.appendChild(pane);
+      this._tabBtns[id] = b;
+      this._panes[id] = pane;
+      return pane;
+    };
+    const tGame = addTab('partie', 'Partie');
+    const tBrigade = addTab('brigade', 'Brigade');
+    const tGfx = addTab('gfx', 'Graphismes');
+    const tAudio = addTab('audio', 'Audio');
+
+    tGame.appendChild(this._select('Biome au départ', BIOMES, 'spawnBiome'));
+    tGame.appendChild(this._select('Ambiance', AMBIANCES, 'ambiance'));
+    tGame.appendChild(this._select('Force du vent', WINDS, 'wind'));
+    tGame.appendChild(this._toggle('Feux spontanés', 'autoFire'));
     this._distRow = this._range('Distance avant les feux', 'fireDist', 0, 2000, 100, (v) => `${v} m`);
-    panel.appendChild(this._distRow);
-    panel.appendChild(this._toggle('Largages Canadair auto', 'autoCanadair'));
-    panel.appendChild(this._range('Rechargement Canadair', 'canadairCd', 5, 90, 5, (v) => `${v} s`));
-    panel.appendChild(this._range('Rechargement hélico', 'heliCd', 5, 60, 1, (v) => `${v} s`));
-    panel.appendChild(this._range('Camions du renfort global (B)', 'brigadeCount', 1, 15, 1, (v) => `${v}`));
-    panel.appendChild(this._sep('Audio'));
-    panel.appendChild(this._range('Volume général', 'volMaster', 0, 100, 5, (v) => `${v} %`));
-    panel.appendChild(this._range('Effets', 'volSfx', 0, 100, 5, (v) => `${v} %`));
-    panel.appendChild(this._range('Ambiance', 'volAmb', 0, 100, 5, (v) => `${v} %`));
-    panel.appendChild(this._sep('Graphismes'));
-    panel.appendChild(this._range('Échelle de rendu', 'renderScale', 50, 100, 5, (v) => `${v} %`));
-    panel.appendChild(this._toggle('Occlusion ambiante', 'ao'));
-    panel.appendChild(this._toggle('Ombres nettes', 'shadowHigh'));
-    panel.appendChild(this._toggle('Anticrénelage (MSAA)', 'msaa'));
-    panel.appendChild(this._toggle("Afficher l'herbe", 'grass'));
-    panel.appendChild(this._toggle('Afficher le blé', 'wheat'));
+    tGame.appendChild(this._distRow);
+    tGame.appendChild(this._toggle('Largages Canadair auto', 'autoCanadair'));
+    tGame.appendChild(this._range('Rechargement Canadair', 'canadairCd', 5, 90, 5, (v) => `${v} s`));
+    tGame.appendChild(this._range('Rechargement hélico', 'heliCd', 5, 60, 1, (v) => `${v} s`));
+
+    this._buildBrigade(tBrigade);
+
+    tGfx.appendChild(this._range('Échelle de rendu', 'renderScale', 50, 100, 5, (v) => `${v} %`));
+    tGfx.appendChild(this._toggle('Occlusion ambiante', 'ao'));
+    tGfx.appendChild(this._toggle('Profondeur de champ', 'dof'));
+    tGfx.appendChild(this._toggle('Aberration chromatique', 'chromatic'));
+    tGfx.appendChild(this._toggle('Ombres nettes', 'shadowHigh'));
+    tGfx.appendChild(this._toggle('Anticrénelage (MSAA)', 'msaa'));
+    tGfx.appendChild(this._toggle("Afficher l'herbe", 'grass'));
+    tGfx.appendChild(this._toggle('Afficher le blé', 'wheat'));
+
+    tAudio.appendChild(this._range('Volume général', 'volMaster', 0, 100, 5, (v) => `${v} %`));
+    tAudio.appendChild(this._range('Effets', 'volSfx', 0, 100, 5, (v) => `${v} %`));
+    tAudio.appendChild(this._range('Ambiance', 'volAmb', 0, 100, 5, (v) => `${v} %`));
+
+    this._showTab('partie');
 
     const close = document.createElement('button');
     close.id = 'settingsClose';
@@ -124,6 +235,140 @@ export class SettingsUI {
   toggle() {
     if (this.overlay.classList.contains('show')) this.close();
     else this.open();
+  }
+
+  // Bascule d'onglet avec un fondu-glissé DIRECTIONNEL : le contenu arrive
+  // du côté vers lequel on navigue (droite si l'onglet est plus loin dans la
+  // barre, gauche sinon) - petit repère spatial, transition ~200 ms.
+  _showTab(id) {
+    const order = Object.keys(this._panes);
+    const from = order.indexOf(this._activeTab);
+    const to = order.indexOf(id);
+    for (const k in this._panes) {
+      const pane = this._panes[k];
+      this._tabBtns[k].classList.toggle('active', k === id);
+      pane.classList.remove('show', 'from-left', 'from-right');
+      if (k !== id) continue; // inactif : caché par visibility (garde sa place dans la grille)
+      if (from >= 0 && from !== to) pane.classList.add(to > from ? 'from-right' : 'from-left');
+      void pane.offsetWidth; // reflow : la transition repart bien de l'état initial
+      pane.classList.add('show');
+    }
+    this._activeTab = id;
+  }
+
+  // --- Onglet Brigade : composition visuelle du renfort (B). Palette de
+  // véhicules à GLISSER dans les emplacements (ou clic : ajout à la suite),
+  // clic sur un emplacement : retirer, glisser un emplacement sur un autre :
+  // réordonner - l'ordre des emplacements est l'ordre de la colonne. ---
+  _buildBrigade(pane) {
+    const TYPES = {
+      ccf: { name: 'CCF', role: 'lance à eau', icon: ICON_CCF },
+      pickup: { name: 'VLHR', role: 'contre-feu', icon: ICON_VLHR },
+      vtp: { name: 'VTP', role: 'braises', icon: ICON_VTP },
+    };
+    const head = document.createElement('div');
+    head.className = 'bg-head';
+    const pal = document.createElement('div');
+    pal.className = 'bg-pal';
+    const grid = document.createElement('div');
+    grid.className = 'bg-grid';
+    const hint = document.createElement('div');
+    hint.className = 'bg-hint';
+    hint.textContent = 'Glisse (ou clique) un véhicule vers les emplacements · clic sur un emplacement : retirer · glisse entre emplacements : réordonner';
+    pane.appendChild(head);
+    pane.appendChild(pal);
+    pane.appendChild(grid);
+    pane.appendChild(hint);
+
+    const comp = () => settings.brigadeComp;
+    const commit = () => {
+      this.onChange('brigadeComp');
+      render();
+    };
+
+    for (const [type, d] of Object.entries(TYPES)) {
+      const card = document.createElement('div');
+      card.className = 'bg-card';
+      card.draggable = true;
+      card.title = `Ajouter un ${d.name}`;
+      card.innerHTML = `${d.icon}<b>${d.name}</b><span>${d.role}</span>`;
+      card.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', `add:${type}`));
+      card.addEventListener('click', () => {
+        if (comp().length < MAX_UNITS) {
+          comp().push(type);
+          commit();
+        }
+      });
+      pal.appendChild(card);
+    }
+
+    const slots = [];
+    for (let i = 0; i < MAX_UNITS; i++) {
+      const s = document.createElement('div');
+      s.className = 'bg-slot';
+      s.addEventListener('click', () => {
+        if (i < comp().length) {
+          comp().splice(i, 1);
+          commit();
+        }
+      });
+      s.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        s.classList.add('over');
+      });
+      s.addEventListener('dragleave', () => s.classList.remove('over'));
+      s.addEventListener('drop', (e) => {
+        e.preventDefault();
+        s.classList.remove('over');
+        const data = e.dataTransfer.getData('text/plain');
+        const c = comp();
+        if (data.startsWith('add:')) {
+          const type = data.slice(4);
+          if (!TYPES[type]) return;
+          if (i < c.length) c[i] = type;              // remplace l'occupant
+          else if (c.length < MAX_UNITS) c.push(type); // sinon : à la suite
+          else return;
+        } else if (data.startsWith('move:')) {
+          const j = +data.slice(5);
+          if (!(j >= 0 && j < c.length) || j === i) return;
+          const [m] = c.splice(j, 1);
+          c.splice(Math.min(i, c.length), 0, m);
+        } else {
+          return;
+        }
+        commit();
+      });
+      s.addEventListener('dragstart', (e) => {
+        if (i < comp().length) e.dataTransfer.setData('text/plain', `move:${i}`);
+        else e.preventDefault();
+      });
+      slots.push(s);
+      grid.appendChild(s);
+    }
+
+    let lastComp = [];
+    const render = () => {
+      const c = comp();
+      head.innerHTML = `<b>Composition du renfort (B)</b><span>${c.length} / ${MAX_UNITS} unités</span>`;
+      for (let i = 0; i < MAX_UNITS; i++) {
+        const s = slots[i];
+        const type = c[i];
+        const changed = lastComp[i] !== type;
+        s.classList.toggle('filled', !!type);
+        s.classList.remove('pop');
+        s.draggable = !!type;
+        s.title = type ? `${TYPES[type].name} · clic : retirer` : '';
+        s.innerHTML = type ? TYPES[type].icon : `<span class="bg-n">${i + 1}</span>`;
+        // Petit « pop » uniquement sur les emplacements qui viennent de
+        // changer (reflow pour relancer l'animation si elle tournait déjà)
+        if (changed && type) {
+          void s.offsetWidth;
+          s.classList.add('pop');
+        }
+      }
+      lastComp = c.slice();
+    };
+    render();
   }
 
   _title(text) {

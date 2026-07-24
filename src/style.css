@@ -363,7 +363,10 @@ canvas {
 
 .cinfo .ck.wind { color: #9fd8c0; }
 .cinfo .ck.fire { color: #ffab72; }
+.cinfo .ck.rescue { color: #ff9aa2; }
 .cinfo.firel.on #fireTxt { color: #ff9a5b; }
+/* Ambulance pleine : le compteur passe en alerte */
+.cinfo.rescuel.on #rescueTxt { color: #ff8f98; }
 
 /* Badge « vue carte » (touche V) sous le compas */
 #mapKey {
@@ -589,8 +592,15 @@ canvas {
 #settingsPanel {
   width: 380px;
   max-width: 92vw;
-  max-height: 88vh;
+  /* Hauteur STABLE : les onglets sont empilés dans la même cellule de
+     grille (.settings-panes), le panneau mesure donc toujours le plus grand
+     d'entre eux - le bas s'adapte au contenu, sans jamais bouger en
+     naviguant. En dernier recours (écran minuscule), c'est le panneau
+     ENTIER qui défile. */
+  max-height: 90vh;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   padding: 20px 22px;
   background: linear-gradient(180deg, var(--paper-hi), var(--paper-solid));
   border: 1.5px solid #8a6f50;
@@ -715,89 +725,138 @@ canvas {
   z-index: 5;
 }
 
+/* Combiné portatif type FH de secours : antenne segmentée, pédale PTT orange
+   sur le flanc, molette de canal, écran phosphore à HAUTEUR FIXE (le talkie
+   ne change JAMAIS de taille), clavier gravé et grille de haut-parleur. */
 .radio {
   position: relative;
-  width: 132px;
-  padding-top: 30px; /* place pour l'antenne coudée */
+  width: 138px;
+  padding-top: 26px; /* place pour l'antenne */
   filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.55));
 }
 
-/* Antenne coudée en caoutchouc, plantée en haut à gauche */
+/* Antenne caoutchouc segmentée */
 .radio-antenna {
   position: absolute;
-  top: 2px;
-  left: 16px;
-  width: 7px;
-  height: 34px;
-  border-radius: 4px;
-  background: linear-gradient(180deg, #43494f 0%, #24282d 100%);
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.12);
-  transform: rotate(-9deg);
-  transform-origin: bottom center;
+  top: 0;
+  left: 15px;
+  width: 8px;
+  height: 33px;
+  border-radius: 4px 4px 2px 2px;
+  background: repeating-linear-gradient(180deg, #3d434a 0 5px, #23272c 5px 9px);
+  border: 1px solid #101215;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.1);
 }
-.radio-antenna::after { /* embout renflé */
+.radio-antenna::after { /* embout */
   content: "";
   position: absolute;
-  top: -5px;
+  top: -4px;
   left: -1px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #4a5157;
+  width: 8px;
+  height: 7px;
+  border-radius: 4px 4px 1px 1px;
+  background: #14161a;
+  border: 1px solid #0b0c0f;
 }
 
-/* Corps du combiné : bloc vertical rugueux */
+/* Pédale d'émission (PTT) : la touche orange emblématique, sur le flanc */
+.radio-ptt {
+  position: absolute;
+  top: 84px;
+  left: -5px;
+  width: 7px;
+  height: 36px;
+  border-radius: 4px 0 0 4px;
+  background: linear-gradient(90deg, #e8641f, #b8490f);
+  border: 1px solid #7c3208;
+  border-right: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+/* Corps : polymère anthracite, reflet en haut, ombre portée interne */
 .radio-body {
   position: relative;
   width: 100%;
-  padding: 10px 11px 12px;
-  background: linear-gradient(160deg, #33383f 0%, #23272c 45%, #16181c 100%);
+  padding: 9px 10px 10px;
+  background: linear-gradient(160deg, #363c43 0%, #23272c 40%, #14161a 100%);
   border: 1.5px solid #0e1013;
-  border-radius: 14px 14px 12px 12px;
+  border-radius: 12px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    inset 0 -12px 22px rgba(0, 0, 0, 0.45);
+    inset 0 -14px 24px rgba(0, 0, 0, 0.45);
 }
 
-/* Haut : haut-parleur rond + LED d'émission */
+/* Bandeau du haut : LED d'émission, marquage, molette de canal */
 .radio-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 9px;
-  padding: 0 3px;
+  margin-bottom: 7px;
+  padding: 0 2px;
 }
-.radio-speaker {
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 50% 50%, #1a1d21 0 2px, transparent 2px) 0 0 / 7px 7px,
-    radial-gradient(circle at 40% 35%, #3a4046, #1c1f23);
-  border: 1.5px solid #0d0f12;
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.08), inset 0 -2px 5px rgba(0, 0, 0, 0.5);
-}
+
 .radio-led {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #3a2020;
+  border: 1px solid #101114;
   box-shadow: inset 0 0 2px rgba(0, 0, 0, 0.6);
 }
 
-/* Écran phosphore : porte les lignes de commande */
+.radio-brand {
+  font-size: 7.5px;
+  letter-spacing: 1.1px;
+  font-weight: 700;
+  color: #868e97;
+  text-transform: uppercase;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+}
+
+.radio-knob {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background:
+    repeating-conic-gradient(#31363c 0 14deg, #202329 14deg 28deg);
+  border: 1px solid #0d0f12;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.15);
+}
+.radio-knob::after { /* repère de canal */
+  content: "";
+  position: absolute;
+  top: 1.5px;
+  left: 6px;
+  width: 2px;
+  height: 5px;
+  border-radius: 1px;
+  background: #e8641f;
+}
+
+/* Écran phosphore : HAUTEUR FIXE - lignes en haut, message réservé en
+   permanence, pied fréquence/signal. Rien ne fait jamais bouger le boîtier. */
 .radio-screen {
   position: relative;
-  padding: 6px 7px 7px;
-  border-radius: 5px;
-  background: #08150c;
+  height: 152px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(90, 220, 130, 0.08), transparent 60%),
+    #081209;
   border: 1px solid #1d3a26;
-  box-shadow: inset 0 0 14px rgba(60, 200, 110, 0.12), inset 0 0 0 1px rgba(0, 0, 0, 0.4);
+  box-shadow:
+    inset 0 0 16px rgba(60, 200, 110, 0.13),
+    inset 0 2px 6px rgba(0, 0, 0, 0.6),
+    0 1px 0 rgba(255, 255, 255, 0.05);
   overflow: hidden;
   font-family: Consolas, "Courier New", monospace;
 }
 
 .rs-head {
+  flex: 0 0 auto;
   display: flex;
   justify-content: space-between;
   padding-bottom: 3px;
@@ -811,9 +870,12 @@ canvas {
 .rs-ch { color: #3c7a52; }
 
 .rs-rows {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow: hidden;
 }
 
 .rk-row {
@@ -855,21 +917,75 @@ canvas {
   100% { background: transparent; }
 }
 
-/* Message radio transitoire (réception d'un message) */
+/* Dernier message reçu : zone RÉSERVÉE en permanence (2 lignes), estompée
+   au repos, pleine luminosité pendant l'émission - aucun redimensionnement */
 .rs-msg {
-  display: none;
-  margin-top: 5px;
-  padding-top: 4px;
+  flex: 0 0 auto;
+  height: 22px;
+  overflow: hidden;
+  margin-top: 4px;
+  padding-top: 3px;
   border-top: 1px dashed #1d3a26;
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 600;
   color: #9dffbe;
   text-transform: uppercase;
   letter-spacing: 0.3px;
-  line-height: 1.2;
+  line-height: 1.18;
   text-shadow: 0 0 5px rgba(116, 247, 154, 0.5);
+  opacity: 0.38;
+  transition: opacity 0.25s;
 }
-#radio.tx .rs-msg { display: block; }
+#radio.tx .rs-msg { opacity: 1; }
+
+/* Pied d'écran : barres de signal, fréquence, RX/TX */
+.rs-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 3px;
+  border-top: 1px dashed #1d3a26;
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: #3c7a52;
+}
+.rs-freq { flex: 1; }
+.rs-sig {
+  display: flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 8px;
+}
+.rs-sig i {
+  width: 2.5px;
+  border-radius: 1px;
+  background: #4c9865;
+  transform-origin: bottom;
+}
+.rs-sig i:nth-child(1) { height: 3px; }
+.rs-sig i:nth-child(2) { height: 4.5px; }
+.rs-sig i:nth-child(3) { height: 6px; }
+.rs-sig i:nth-child(4) { height: 8px; opacity: 0.35; }
+#radio.tx .rs-sig i {
+  background: #74f79a;
+  opacity: 1;
+  animation: sigDance 0.55s ease-in-out infinite alternate;
+}
+#radio.tx .rs-sig i:nth-child(2) { animation-delay: 0.12s; }
+#radio.tx .rs-sig i:nth-child(3) { animation-delay: 0.24s; }
+#radio.tx .rs-sig i:nth-child(4) { animation-delay: 0.36s; }
+@keyframes sigDance {
+  from { transform: scaleY(0.45); }
+  to { transform: scaleY(1.1); }
+}
+.rs-rx::after { content: "RX"; }
+#radio.tx .rs-rx::after {
+  content: "TX";
+  color: #ffb37a;
+  text-shadow: 0 0 5px rgba(255, 150, 80, 0.6);
+}
 
 /* Lignes de balayage de l'écran */
 .rs-scan {
@@ -879,19 +995,41 @@ canvas {
   background: repeating-linear-gradient(180deg, transparent 0 2px, rgba(0, 0, 0, 0.18) 2px 3px);
 }
 
-/* Clavier factice sous l'écran (3 colonnes × 2 rangées) */
+/* Clavier : les touches d'unité gravées (A E W / T X R) */
 .radio-pad {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 5px;
-  margin-top: 9px;
-  padding: 0 2px;
+  margin-top: 8px;
+  padding: 0 1px;
 }
 .pad-btn {
-  height: 11px;
-  border-radius: 3px;
-  background: linear-gradient(180deg, #3a3f46, #23262b);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 1px rgba(0, 0, 0, 0.5);
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #3d434a, #23262b);
+  border: 1px solid #101214;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1.5px 0 rgba(0, 0, 0, 0.55);
+}
+.pad-btn i {
+  font-style: normal;
+  font-size: 7px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #99a1aa;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.7);
+}
+
+/* Grille de haut-parleur, en bas comme sur les vrais portatifs */
+.radio-grille {
+  margin-top: 8px;
+  height: 22px;
+  border-radius: 5px;
+  background: repeating-linear-gradient(180deg, #0f1114 0 2.5px, #2b3036 2.5px 5px);
+  border: 1px solid #0d0f12;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.55);
 }
 
 /* LED d'émission : clignote vert en réception/émission */
@@ -1171,3 +1309,274 @@ canvas {
   font-size: 12.5px;
   color: var(--ink-soft);
 }
+
+/* --- Compteur de performances (F3) --- */
+#perf {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 40;
+  padding: 8px 11px;
+  font: 12px/1.5 Consolas, "Cascadia Mono", monospace;
+  white-space: pre-line;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+
+/* --- Paramètres en onglets --- */
+.settings-tabs {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed rgba(122, 95, 69, 0.5);
+}
+
+.settings-tab {
+  flex: 1;
+  padding: 7px 4px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.settings-tab:hover {
+  background: var(--paper-hi);
+}
+
+.settings-tab.active {
+  color: var(--ink);
+  background: var(--paper-hi);
+  border-color: var(--line);
+  box-shadow: 0 1px 3px rgba(58, 40, 24, 0.18);
+}
+
+/* --- Onglet Brigade : composeur par glisser-déposer --- */
+.bg-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 2px 0 10px;
+}
+
+.bg-head b { font-size: 14px; }
+
+.bg-head span {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.bg-pal {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.bg-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 8px 4px 7px;
+  background: linear-gradient(180deg, var(--paper-hi), var(--paper-solid));
+  border: 1.5px solid var(--line);
+  border-radius: 11px;
+  cursor: grab;
+  user-select: none;
+  box-shadow: 0 2px 5px rgba(58, 40, 24, 0.18);
+}
+
+.bg-card:hover {
+  border-color: var(--gold);
+  transform: translateY(-1px);
+}
+
+.bg-card:active { cursor: grabbing; }
+
+.bg-card b { font-size: 12.5px; color: var(--ink); }
+
+.bg-card span { font-size: 10.5px; color: var(--ink-soft); }
+
+.bg-ico {
+  width: 48px;
+  height: 26px;
+  display: block;
+}
+
+.bg-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 7px;
+}
+
+.bg-slot {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed rgba(122, 95, 69, 0.45);
+  border-radius: 9px;
+  background: rgba(122, 95, 69, 0.06);
+  user-select: none;
+}
+
+.bg-slot .bg-n {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(122, 95, 69, 0.55);
+}
+
+.bg-slot.filled {
+  border-style: solid;
+  border-color: var(--line);
+  background: var(--paper-hi);
+  cursor: grab;
+  box-shadow: 0 1px 3px rgba(58, 40, 24, 0.15);
+}
+
+.bg-slot.filled:hover {
+  border-color: #c0392b;
+  background: #f7e3d8;
+}
+
+.bg-slot.over {
+  border-color: var(--sage);
+  background: #e8f0e6;
+}
+
+.bg-hint {
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+/* --- Transitions du panneau Paramètres ---
+   IMPORTANT : aucun transform au REPOS - un onglet caché décalé de quelques
+   pixels déborderait de la grille et ferait apparaître une barre de
+   défilement permanente. Les décalages ne vivent que via .from-*. */
+.settings-pane {
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+.settings-pane.from-right { transform: translateX(16px); }
+.settings-pane.from-left { transform: translateX(-16px); }
+
+.settings-pane.show {
+  opacity: 1;
+  transform: none;
+}
+
+/* Pop d'un véhicule qui arrive dans un emplacement de la brigade */
+.bg-slot.pop .bg-ico {
+  animation: bgPop 0.24s cubic-bezier(0.3, 1.45, 0.5, 1);
+}
+
+@keyframes bgPop {
+  0% { transform: scale(0.45); opacity: 0.2; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Fenêtre Paramètres stable : titre + onglets en haut, « Reprendre » en bas.
+   Les onglets sont EMPILÉS dans une même cellule de grille : le panneau
+   mesure toujours le plus grand, aucun saut en naviguant. */
+#settingsPanel .settings-title,
+#settingsPanel .settings-tabs {
+  flex: 0 0 auto;
+}
+
+.settings-panes {
+  display: grid; /* onglets empilés : la grille mesure le plus grand */
+}
+
+.settings-pane {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+.settings-pane.show {
+  visibility: visible;
+}
+
+#settingsClose {
+  flex: 0 0 auto;
+  margin-top: 12px;
+}
+
+/* ===== Mini-carte GPS : canvas rond dans l'emplacement du compas ===== */
+.gps-map {
+  width: 116px;
+  height: 116px;
+  border-radius: 50%;
+  filter: drop-shadow(0 3px 9px rgba(58, 40, 24, 0.5));
+}
+
+/* ===== Bouton « masquer la fumée » (vue tactique, voir main.js) ===== */
+#smokeToggle {
+  position: fixed;
+  top: 62px;
+  right: 16px;
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  background: var(--paper);
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  z-index: 20;
+}
+
+#smokeToggle kbd {
+  min-width: 20px;
+  text-align: center;
+  font-weight: 700;
+  color: #f3e7cd;
+  background: #5d4530;
+  border: 1px solid #3a2817;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 11px;
+}
+
+/* Fumée masquée : le bouton passe en "off" (barré/atténué) */
+#smokeToggle.off {
+  opacity: 0.62;
+  border-color: var(--accent);
+}
+#smokeToggle.off span {
+  text-decoration: line-through;
+}
+
+/* ===== Petite boussole de vent, à droite de la carte GPS (voir gps.js) ===== */
+#windRose {
+  position: fixed;
+  top: 20px;
+  left: 138px;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  filter: drop-shadow(0 2px 6px rgba(58, 40, 24, 0.5));
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Décompte secours de l'ambulance dans l'en-tête du talkie : alerte si plein */
+.rs-unit.full { color: #ff8f98; }

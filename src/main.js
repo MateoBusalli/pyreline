@@ -16,25 +16,28 @@ import { Brigade } from './brigade.js';
 import { Hud } from './hud.js';
 import { settings, SettingsUI, persist } from './settings.js';
 import { VehicleWheel } from './wheelmenu.js';
+import { Gps } from './gps.js';
 import { TroopSquad } from './troops.js';
+import { RescueSystem } from './rescue.js';
 import { Helicopter } from './heli.js';
 import { LightningSystem, PaintZone } from './rts.js';
 import { AudioSystem } from './audio.js';
 import { Multiplayer } from './net.js';
+import { PerfHud } from './perf.js';
 
 // --- Rendu ---
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.35;
+renderer.toneMappingExposure = 1.3;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 const horizonColor = new THREE.Color('#eaf1ea');
-scene.fog = new THREE.Fog(horizonColor, 90, 420); // brume repoussée : les massifs se voient venir de loin
+scene.fog = new THREE.Fog(horizonColor, 70, 355); // brume plus dense : la distance recule (perspective aérienne) au lieu de délaver
 
 // FOV réduit : moins « grand angle jouet », les arbres paraissent plus imposants.
 // far assez grand pour englober le dôme de ciel (rayon 800), sinon il est coupé → écran noir.
@@ -54,6 +57,12 @@ function applyRenderSize() {
   renderer.domElement.style.height = '100%';
   composer.setSize(w, h);
   gradePass.uniforms.texel.value.set(1 / w, 1 / h);
+  if (typeof dofPass !== 'undefined') {
+    dofPass.uniforms.texel.value.set(1 / w, 1 / h);
+    // rayon du flou proportionnel à la hauteur de rendu → même intensité perçue
+    // quelle que soit la résolution (calé sur 900 px de haut)
+    dofPass.uniforms.maxBlur.value = 5.5 * h / 900;
+  }
 }
 window.addEventListener('resize', applyRenderSize);
 
@@ -99,9 +108,11 @@ sun.shadow.camera.top = 90;
 sun.shadow.camera.bottom = -90;
 sun.shadow.camera.near = 10;
 sun.shadow.camera.far = 350;
-sun.shadow.radius = 4;          // bords d'ombre doux (PCFSoft)
+sun.shadow.radius = 3;          // bords d'ombre doux (PCFSoft) - 4 bavait sur les caisses
 sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.9;
+// normalBias relevé : les petites pièces des véhicules (rampes, rails de toit,
+// casquettes) posaient des taches d'ombre floues sur leurs propres flancs
+sun.shadow.normalBias = 1.35;
 scene.add(sun, sun.target);
 // Remplissage d'ambiance généreux : ciel bleu doux dessus, rebond vert tendre
 // dessous → les ombres restent claires et colorées, jamais noires (look Tiny Glade)
@@ -190,9 +201,10 @@ const gradeShader = {
     tDiffuse: { value: null },
     texel: { value: new THREE.Vector2(1 / window.innerWidth, 1 / window.innerHeight) },
     saturation: { value: 1.1 },
-    contrast: { value: 1.0 },
-    sharpen: { value: 0.35 },
-    vignette: { value: 0.16 },
+    contrast: { value: 1.1 },
+    sharpen: { value: 0.3 },
+    vignette: { value: 0.2 },
+    ca: { value: 1.0 },      // aberration chromatique (0 = coupée, réglage)
     time: { value: 0 },
     warm: { value: new THREE.Color('#fff6ea') },
     cool: { value: new THREE.Color('#eef3ff') },
@@ -207,11 +219,18 @@ const gradeShader = {
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 texel;
-    uniform float saturation, contrast, sharpen, vignette, time;
+    uniform float saturation, contrast, sharpen, vignette, ca, time;
     uniform vec3 warm, cool;
     varying vec2 vUv;
     void main() {
-      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      // Aberration chromatique : R et B décalés radialement (∝ distance² au
+      // centre) → légère frange de lentille aux bords, absente au centre net.
+      vec2 dir = vUv - 0.5;
+      float amt = ca * 0.0022 * dot(dir, dir) * 4.0;
+      vec3 c = vec3(
+        texture2D(tDiffuse, vUv + dir * amt).r,
+        texture2D(tDiffuse, vUv).g,
+        texture2D(tDiffuse, vUv - dir * amt).b);
       // Netteté (unsharp mask) : contre le flou d'interpolation, pique le détail
       vec3 blur = (
         texture2D(tDiffuse, vUv + vec2(texel.x, 0.0)).rgb +
@@ -235,6 +254,67 @@ const gradeShader = {
 };
 const gradePass = new ShaderPass(gradeShader);
 composer.addPass(gradePass);
+
+// --- Profondeur de champ (option) : flou croissant avec la distance, focus sur
+// la zone de jeu (~24 m). Donne l'effet « maquette / diorama » qui sublime le
+// low-poly. UNE passe plein écran qui RÉUTILISE la profondeur déjà calculée par
+// le GTAO (aucune passe de géométrie en plus) - disque de 16 taps (spirale de
+// Vogel). Désactivée en vue tactique (le flou gênerait la lecture).
+const dofShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    tDepth: { value: null },
+    texel: { value: new THREE.Vector2(1 / rtSize.x, 1 / rtSize.y) },
+    camNear: { value: camera.near },
+    camFar: { value: camera.far },
+    focus: { value: 22.0 },       // distance nette (m)
+    focusRange: { value: 16.0 },  // demi-profondeur nette
+    maxBlur: { value: 5.5 },      // rayon max du flou (px) - réétalonné selon la résolution (applyRenderSize)
+    farBlur: { value: 75.0 },     // distance sur laquelle le flou monte au loin
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse, tDepth; uniform vec2 texel;
+    uniform float camNear, camFar, focus, focusRange, maxBlur, farBlur; varying vec2 vUv;
+    float lin(float z){ float ndc = z*2.0-1.0; return (2.0*camNear*camFar)/(camFar+camNear-ndc*(camFar-camNear)); }
+    void main(){
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      float d = lin(texture2D(tDepth, vUv).x);
+      // net dans [focus±range], flou qui monte au loin (borné), léger flou proche
+      float coc = smoothstep(focus + focusRange, focus + focusRange + farBlur, d)
+                + smoothstep(focus - focusRange, 0.0, d) * 0.22;
+      float r = clamp(coc, 0.0, 1.0) * maxBlur;
+      if (r > 0.3) {
+        vec3 sum = c; float w = 1.0;
+        for (int i = 0; i < 16; i++) {
+          float a = float(i) * 2.3999632;               // spirale de Vogel (angle d'or)
+          float rr = sqrt((float(i) + 0.5) / 16.0) * r;
+          vec2 off = vec2(cos(a), sin(a)) * rr * texel;
+          sum += texture2D(tDiffuse, vUv + off).rgb; w += 1.0;
+        }
+        c = sum / w;
+      }
+      gl_FragColor = vec4(c, 1.0);
+    }
+  `,
+};
+const dofPass = new ShaderPass(dofShader);
+dofPass.enabled = false; // piloté par le réglage + la vue (voir updateGtaoMode / boucle)
+composer.insertPass(dofPass, 3); // après le bloom, avant l'étalonnage
+
+// La profondeur de champ a besoin de la profondeur du GTAO. Le GTAO doit donc
+// tourner dès que l'AO OU la DOF est active ; si l'AO est coupée mais la DOF
+// active, on le met en passthrough (OUTPUT.Diffuse) : il calcule le gbuffer sans
+// assombrir l'image. Aucun toggle ne recompile de shader.
+function updateGtaoMode() {
+  gtao.enabled = settings.ao || settings.dof;
+  gtao.output = settings.ao ? GTAOPass.OUTPUT.Default : GTAOPass.OUTPUT.Diffuse;
+  dofPass.uniforms.tDepth.value = gtao.depthTexture;
+  // l'activation réelle (avec exclusion de la vue tactique) est faite en boucle
+}
 
 // OutputPass : tone mapping ACES + conversion sRGB en fin de chaîne.
 // Sans lui, la sortie du composer reste en linéaire → image sombre et délavée.
@@ -270,6 +350,43 @@ audio.attachWater(water);
 // Équipe au sol du VTP : débarque/rembarque au clic droit (voir troops.js)
 const troops = new TroopSquad(scene);
 troops.onPoof = (x, z) => dust.burst(x, z, 0.6, 7, 0.45); // petit pouf à leur échelle
+// Équipes au sol des ESCORTES : une par renfort, utilisée quand ce renfort est
+// un VTP. Le clic droit du joueur débarque/rembarque toute l'unité d'un coup
+// (voir escortTroopsToggle), et chaque équipe creuse sa propre tranchée.
+const escortTroops = [new TroopSquad(scene), new TroopSquad(scene)];
+for (const sq of escortTroops) sq.onPoof = troops.onPoof;
+
+// Débarque / rembarque les équipes des escortes d'un MODÈLE donné, calées sur
+// l'état voulu. `squadOf(i)` renvoie l'escouade du renfort i.
+function escortSquadsToggle(model, squadOf, out) {
+  convoy.trucks.forEach((t, i) => {
+    if (t.model !== model) return;
+    const sq = squadOf(i);
+    if (!sq) return;
+    if (out && !sq.deployed) sq.deploy(t);
+    else if (!out && sq.deployed) sq.recall(t);
+  });
+}
+const escortTroopsToggle = (out) => escortSquadsToggle('vtp', (i) => escortTroops[i], out);
+const escortRescueToggle = (out) => escortSquadsToggle('ambu', (i) => rescue.squadFor(i), out);
+
+// Secours (ambulance) : victimes dans les villages menacés par le feu + poste
+// médical (tente) le long de la route + équipe brancardiers - voir rescue.js
+const rescue = new RescueSystem(scene);
+rescue.onPoof = (x, z) => dust.burst(x, z, 0.6, 7, 0.45);
+// Escouades des 2 escortes créées DÈS LE LANCEMENT : les bâtir en pleine
+// partie (au moment où un renfort passe en ambulance) provoquerait un à-coup
+rescue.squadFor(0);
+rescue.squadFor(1);
+// Dépôt au poste médical : accusé radio + total sauvés
+rescue.onDropped = (n, total) => {
+  audio.radio();
+  hud.radioMessage(`${n} victime${n > 1 ? 's' : ''} prise${n > 1 ? 's' : ''} en charge — ${total} au total`);
+};
+// Mini-carte GPS : plan tactique local en haut à gauche - routes, feu (avec
+// direction/force du vent) et objectifs, orienté cap-en-haut (voir gps.js)
+const gps = new Gps();
+
 // Multijoueur coop : salons privés relayés par le Worker (bouton 👥, voir
 // net.js). Les équipiers apparaissent comme des camions supplémentaires, le
 // feu est synchronisé (host-autoritaire, désigné par le relais), et leurs
@@ -306,11 +423,25 @@ function escortIndices(sel) {
 }
 
 // Roue de sélection du véhicule (maintenir Tab) : le choix est appliqué à
-// chaud et persisté comme un réglage
+// chaud et persisté comme un réglage. La roue vise SOIT le camion du joueur,
+// SOIT une escorte de l'unité si A / E / W est maintenu à l'ouverture -
+// wheelTarget est figé à ce moment-là (relâcher A avant Tab ne change rien).
+let wheelTarget = null; // null = joueur · 0 / 1 / 'all' = escorte(s) du convoi
+const VEHICLE_NAMES = { ccf: 'CCF', pickup: 'pick-up', vtp: 'VTP', ambu: 'ambulance' };
 const vehicleWheel = new VehicleWheel((id) => {
+  if (wheelTarget !== null) {
+    // Escorte(s) : modèle changé à chaud, mémorisé dans les réglages
+    settings.convoyComp = convoy.setTruckModel(wheelTarget, id);
+    persist();
+    audio.uiConfirm();
+    const who = wheelTarget === 'all' ? 'Unité' : `Renfort ${wheelTarget + 1}`;
+    hud.radioMessage(`${who} : passage en ${VEHICLE_NAMES[id] || id}`);
+    return;
+  }
   if (id === car.model) return;
   // On quitte le VTP avec l'équipe dehors : tout le monde rembarque d'office
   if (troops.deployed) troops.instantBoard();
+  if (rescue.deployed) rescue.instantBoard();
   settings.vehicle = id;
   persist();
   car.swapTo(id); // transformation animée (squash → pouf → rebond)
@@ -327,10 +458,22 @@ window.addEventListener('keydown', (e) => {
     settingsUI.toggle();
     return;
   }
-  // Tab (maintenir) : roue de sélection du véhicule - jamais pendant la pause
+  // F3 : compteur de performances (et on bloque la recherche du navigateur)
+  if (e.code === 'F3') {
+    e.preventDefault();
+    if (!e.repeat) perf.toggle();
+    return;
+  }
+  // Tab (maintenir) : roue de sélection du véhicule - jamais pendant la pause.
+  // A / E / W maintenu en même temps : la roue vise l'ESCORTE au lieu du joueur.
   if (e.code === 'Tab') {
     e.preventDefault(); // le navigateur ne vole pas le focus
-    if (!e.repeat && !paused) vehicleWheel.show(car.model);
+    if (!e.repeat && !paused) {
+      wheelTarget = sel !== null && convoy.active ? sel : null;
+      const cur = wheelTarget === null ? car.model
+        : convoy.models[wheelTarget === 'all' ? 0 : wheelTarget];
+      vehicleWheel.show(cur);
+    }
     return;
   }
   // Vue aérienne : choix d'outil (1-4), désélection, ordres sur la sélection
@@ -339,6 +482,8 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Digit2') cmdTool = 2;
     if (e.code === 'Digit3') cmdTool = 3;
     if (e.code === 'Digit4') cmdTool = 4;
+    if (e.code === 'Digit5') cmdTool = 5;
+    if (e.code === 'KeyF' && !e.repeat) toggleSmoke(); // masquer/afficher la fumée
     if (!e.repeat && rtsSelection.length
         && (e.code === 'KeyT' || e.code === 'KeyX' || e.code === 'KeyR')) {
       rtsCommand(e.code);
@@ -514,13 +659,19 @@ let panMoved = 0;            // distingue tap (ordre) et drag (pan) au clic droi
 let cmdPanX = 0, cmdPanZ = 0; // décalage de la caméra de commandement
 let cmdAlt = 215;            // altitude de la vue aérienne (zoom molette)
 const CMD_ALT_MIN = 95, CMD_ALT_MAX = 360;
-let cmdTool = 1;             // outil actif : 1 sélection · 2 Canadair · 3 hélico · 4 feu
+let cmdTool = 1;             // outil actif : 1 sélection · 2 Canadair · 3 hélico · 4 feu · 5 coupe-feu
 const rtsSelection = [];     // camions sélectionnés (outil 1)
 let painting = false;        // zone hélico en cours de peinture
+let drawingTrench = false;   // tracé de la coupe-feu du VTP (outil 5, vue tactique)
+let vtpRightDown = false;    // clic droit maintenu au volant du VTP (vue normale)
+let vtpDragged = false;      // ce clic droit est un GLISSÉ (tracé), pas un tap
+let hideSmoke = false;       // vue tactique : fumée masquée (lecture du sol)
 let dropWidth = 6.5;
 let mouseCX = 0, mouseCY = 0; // position écran du curseur (badge cooldown)
 const dropA = new THREE.Vector3();
 const dropB = new THREE.Vector3();
+const trenchA = new THREE.Vector3();
+const trenchB = new THREE.Vector3();
 const commandFocus = new THREE.Vector3();
 const strikeA = new THREE.Vector3(), strikeB = new THREE.Vector3();
 
@@ -582,10 +733,14 @@ function clearSelection() {
   hideRtsRings();
 }
 
-// Camion IA le plus proche du point cliqué (vue de haut : 7 m de tolérance)
+// Camion IA le plus proche du point cliqué. Tolérance PROPORTIONNELLE au zoom
+// aérien : serrés derrière le joueur, les camions du convoi (C) étaient
+// impossibles à viser une fois dézoomé - la tolérance suit désormais l'altitude
+// de la vue. Le convoi (unité du joueur) ET la brigade (renfort B) sont
+// sélectionnables.
 function pickTruckAt(p) {
   let best = null;
-  let bd = 7;
+  let bd = 7 * (cmdAlt / CMD_ALT_MIN); // ~7 m plein zoom → ~26 m dézoomé
   const check = (t) => {
     const d = Math.hypot(t.pos.x - p.x, t.pos.z - p.z);
     if (d < bd) { bd = d; best = t; }
@@ -632,6 +787,7 @@ function rtsOrderSmart(p) {
 // Annule l'action gauche en cours (tracé Canadair / peinture hélico)
 function cancelCmdAction() {
   if (drawingDrop) { drawingDrop = false; dropMarker.hide(); }
+  if (drawingTrench) { drawingTrench = false; dropMarker.hide(); }
   if (painting) { painting = false; paint.clear(); }
 }
 
@@ -671,6 +827,7 @@ function raymarchCursor(out, maxT = 160) {
 function exitCommandMode() {
   commandMode = false;
   drawingDrop = false;
+  drawingTrench = false;
   dropOrdered = false;
   panning = false;
   painting = false;
@@ -782,6 +939,15 @@ canvas.addEventListener('mousedown', (e) => {
         audio.thunder(orderPt);
         fire.ignite(orderPt.x, orderPt.z);
       }
+    } else if (cmdTool === 5) {
+      // Coupe-feu : on trace une ligne droite pour la tranchée du VTP
+      if (!troops.deployed) {
+        audio.radio();
+        hud.radioMessage("Déployez d'abord l'équipe du VTP (clic droit au volant du VTP)");
+      } else if (raymarchCursor(trenchA, 600)) {
+        drawingTrench = true;
+        trenchB.copy(trenchA);
+      }
     }
     return;
   }
@@ -808,13 +974,24 @@ canvas.addEventListener('mousedown', (e) => {
     return;
   }
   if (e.button === 2) {
-    // VTP : le clic droit débarque l'équipe au sol, ou la rappelle - la porte
-    // coulissante suit l'état de l'équipe (voir la boucle principale)
+    // VTP : clic droit BREF = débarque/rappelle l'équipe ; clic droit GLISSÉ
+    // (équipe déjà au sol) = trace la ligne de coupe-feu à creuser. On arme
+    // ici, la distinction tap/glissé se fait au relâchement (voir mouseup).
     if (car.model === 'vtp') {
-      const st = troops.toggle(car);
+      vtpRightDown = true;
+      vtpDragged = false;
+      if (troops.deployed && raymarchCursor(trenchA)) trenchB.copy(trenchA);
+    } else if (car.model === 'ambu') {
+      // Ambulance : le clic droit déploie/rappelle l'équipe de secours (les
+      // battants arrière suivent l'état de l'équipe, voir la boucle principale)
+      const st = rescue.toggle(car);
+      // Les escortes en ambulance débarquent aussi leur équipe de secours
+      escortRescueToggle(st === 'out');
       audio.radio();
-      hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
-    } else {
+      hud.radioMessage(st === 'out' ? 'Équipe de secours, en action !' : 'On remballe, tout le monde à bord');
+    } else if (car.cannon || car.model === 'pickup') {
+      // Visée de lance (ou torche du pick-up) : sans lance ni torche (SUV,
+      // banalisés), le clic droit ne fait rien
       aiming = true;
       idleTime = 0;
     }
@@ -843,10 +1020,40 @@ window.addEventListener('mouseup', (e) => {
         painting = false;
         if (!paint.points.length || !heli.requestDrop(paint.points)) paint.clear();
       }
+      // Fin de tracé coupe-feu : l'équipe du VTP creuse la ligne
+      if (drawingTrench) {
+        drawingTrench = false;
+        const len = Math.hypot(trenchB.x - trenchA.x, trenchB.z - trenchA.z);
+        if (len >= 10 && troops.setPlanLine(trenchA.x, trenchA.z, trenchB.x, trenchB.z, fire)) {
+          audio.radio();
+          hud.radioMessage('Reçu, on creuse la coupure sur cette ligne');
+        }
+        dropMarker.hide();
+      }
     }
     return;
   }
-  if (e.button === 2) { aiming = false; firing = false; escortAim = null; }
+  if (e.button === 2) {
+    // Relâchement du clic droit VTP : glissé → on creuse la ligne, tap → équipe
+    if (vtpRightDown) {
+      vtpRightDown = false;
+      dropMarker.hide();
+      if (vtpDragged && troops.deployed) {
+        const len = Math.hypot(trenchB.x - trenchA.x, trenchB.z - trenchA.z);
+        if (len >= 10 && troops.setPlanLine(trenchA.x, trenchA.z, trenchB.x, trenchB.z, fire)) {
+          audio.radio();
+          hud.radioMessage('Reçu, on creuse la coupure sur cette ligne');
+        }
+      } else {
+        const st = troops.toggle(car);
+        // Toute l'unité descend : les escortes en VTP débarquent aussi la leur
+        escortTroopsToggle(st === 'out');
+        audio.radio();
+        hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
+      }
+    }
+    aiming = false; firing = false; escortAim = null;
+  }
   if (e.button === 0) { dragging = false; firing = false; panning = false; }
 });
 window.addEventListener('mousemove', (e) => {
@@ -854,7 +1061,21 @@ window.addEventListener('mousemove', (e) => {
   mouseCY = e.clientY;
   mouseNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   if (commandMode && drawingDrop) raymarchCursor(dropB, 600);
+  if (commandMode && drawingTrench && raymarchCursor(trenchB, 600)) {
+    // Ligne bornée à 80 m : au-delà, on clampe le point B dans l'axe
+    const dx = trenchB.x - trenchA.x, dz = trenchB.z - trenchA.z;
+    const len = Math.hypot(dx, dz);
+    if (len > 80) { trenchB.x = trenchA.x + dx / len * 80; trenchB.z = trenchA.z + dz / len * 80; }
+  }
   if (commandMode && painting && raymarchCursor(orderPt, 600)) paint.add(orderPt.x, orderPt.z);
+  // Clic droit glissé au volant du VTP (vue normale) : trace la coupe-feu
+  if (vtpRightDown && troops.deployed && raymarchCursor(trenchB)) {
+    const dx = trenchB.x - trenchA.x, dz = trenchB.z - trenchA.z;
+    const len = Math.hypot(dx, dz);
+    if (len > 3) vtpDragged = true; // au-delà de 3 m : c'est un tracé, pas un tap
+    if (len > 80) { trenchB.x = trenchA.x + dx / len * 80; trenchB.z = trenchA.z + dz / len * 80; }
+    if (vtpDragged) dropMarker.show(trenchA, trenchB, worldTime, 3);
+  }
   if (panning) {
     // « Attrape le monde » : le terrain suit le curseur, à l'échelle du zoom
     // (écran-droite = -x monde, écran-haut = +z monde)
@@ -924,9 +1145,18 @@ function updateCommand(dt) {
           : 'Prêt · clic D : peindre la zone';
         dropBadge.style.color = heli.cooldown > 0 ? '#a8690f' : '#3f7d4a';
       }
-    } else {
+    } else if (cmdTool === 4) {
       dropBadge.textContent = 'Clic D : foudre';
       dropBadge.style.color = '#a8690f';
+    } else {
+      // Outil 5 : coupe-feu du VTP
+      if (!troops.deployed) {
+        dropBadge.textContent = 'Déployez l\'équipe du VTP (clic droit)';
+        dropBadge.style.color = '#5a6d8a';
+      } else {
+        dropBadge.textContent = 'Clic D glissé : tracer la coupe-feu';
+        dropBadge.style.color = '#7a5a2a';
+      }
     }
   } else {
     dropBadge.style.display = 'none';
@@ -952,6 +1182,10 @@ function updateCommand(dt) {
   // marqueur affiché pendant le tracé et le vol.
   if (drawingDrop || dropOrdered) {
     dropMarker.show(dropA, dropB, worldTime, dropWidth);
+  }
+  // Aperçu de la coupe-feu pendant le tracé : ligne fine
+  if (drawingTrench) {
+    dropMarker.show(trenchA, trenchB, worldTime, 3);
   }
   commandFocus.set(car.pos.x + cmdPanX, car.pos.y, car.pos.z + cmdPanZ);
   // Largage terminé (les deux appareils) : on efface le marqueur et on rend la
@@ -1007,6 +1241,13 @@ function updateAim(dt) {
     car.updateCannon(dt, null); // retour au repos, buse vers l'avant (no-op sans lance)
   }
   convoy.forEach((t) => {
+    // Escorte SANS lance (pick-up, VTP, ambulance) : rien à pointer ni à
+    // arroser - elle se contente de suivre (son métier est ailleurs : torche,
+    // tranchée). Garde indispensable, aimTruck déréférence t.cannon.
+    if (!t.cannon) {
+      t._fireLatch = false;
+      return;
+    }
     // L'alignement n'est exigé que pour OUVRIR le feu (acquisition) ; ensuite
     // le jet reste continu pendant les balayages et les cahots (_fireLatch),
     // jusqu'à ce que le tir s'arrête.
@@ -1041,24 +1282,47 @@ function updateAim(dt) {
 // bande pré-brûlée qui reste est sans combustible, le vrai feu s'y arrête.
 // Par vent soutenu, un allumage peut échapper (voir fire.igniteControlled)
 // - à utiliser au bon moment, du bon côté. ---
-let torchDist = 4;  // accumulateurs pleins : la première goutte part de suite
+let torchActive = false;    // chalumeau en cours (pour amorcer le fil)
+const torchLast = { x: 0, z: 0 }; // dernière goutte posée
 let torchTime = 0.6;
 function updateTorch(dt) {
   const active = car.model === 'pickup' && !commandMode && aiming;
   car.setTorch(active); // flamme du chalumeau arrière
-  if (!active) { torchDist = 4; torchTime = 0.6; return; }
-  torchDist += car.speed * dt;
-  torchTime += dt;
-  if (torchDist >= 4 || torchTime >= 0.6) {
-    torchDist = 0;
+  const bx = car.pos.x - Math.sin(car.heading) * 3.4;
+  const bz = car.pos.z - Math.cos(car.heading) * 3.4;
+  if (!active) { torchActive = false; torchTime = 0.6; return; }
+  if (!torchActive) {
+    // Amorce : première goutte sous le véhicule
+    torchActive = true;
+    torchLast.x = bx;
+    torchLast.z = bz;
+    fire.igniteControlled(bx, bz);
     torchTime = 0;
-    // UNE goutte : bande d'une seule cellule, pas plus large que le pick-up
-    // à l'œil. L'étanchéité aux diagonales est garantie par le pont
-    // 4-connexe de fire.igniteControlled.
-    fire.igniteControlled(
-      car.pos.x - Math.sin(car.heading) * 3.4,
-      car.pos.z - Math.cos(car.heading) * 3.4,
-    );
+    return;
+  }
+  // Dépôt CONTINU tous les 4 m entre la dernière goutte et le point courant :
+  // à bas framerate (lag), on REMPLIT le segment au lieu de laisser un trou
+  // que le vrai feu traverserait. L'étanchéité diagonale reste garantie par le
+  // pont 4-connexe de fire.igniteControlled.
+  let dx = bx - torchLast.x;
+  let dz = bz - torchLast.z;
+  let d = Math.hypot(dx, dz);
+  let guard = 0;
+  while (d >= 4 && guard++ < 64) {
+    const f = 4 / d;
+    torchLast.x += dx * f;
+    torchLast.z += dz * f;
+    fire.igniteControlled(torchLast.x, torchLast.z);
+    dx = bx - torchLast.x;
+    dz = bz - torchLast.z;
+    d = Math.hypot(dx, dz);
+  }
+  // À l'arrêt : une goutte toutes les 0,6 s pour tenir le fil sur place
+  torchTime += dt;
+  if (torchTime >= 0.6) {
+    torchTime = 0;
+    if (d > 0.5) { torchLast.x = bx; torchLast.z = bz; }
+    fire.igniteControlled(bx, bz);
   }
 }
 
@@ -1191,8 +1455,21 @@ const elCanadair = document.getElementById('canadair');
 const elFire = document.getElementById('fire');
 const dropBadge = document.getElementById('dropBadge');
 const hud = new Hud();
+// Bouton « masquer la fumée » (vue tactique) : la fumée opaque cache le sol
+// quand on trace une zone d'hélico/Canadair. Affiché seulement en vue aérienne.
+const smokeToggle = document.createElement('button');
+smokeToggle.id = 'smokeToggle';
+smokeToggle.innerHTML = '<kbd>F</kbd><span>fumée</span>';
+document.body.appendChild(smokeToggle);
+function toggleSmoke() {
+  hideSmoke = !hideSmoke;
+  smokeToggle.classList.toggle('off', hideSmoke);
+}
+smokeToggle.addEventListener('click', toggleSmoke);
 // Arrivées/départs d'équipiers : annoncés à la radio comme les renforts
 mp.onEvent = (msg) => { audio.radio(); hud.radioMessage(msg); };
+// Compteur de performances (F3) : FPS, ms sim/rendu, draw calls, particules
+const perf = new PerfHud(renderer);
 let distance = 0;
 const hudState = {}; // réutilisé chaque frame (zéro alloc)
 
@@ -1219,6 +1496,10 @@ function updateHUD(dt) {
   hudState.aiming = aiming;
   hudState.vehicle = car.model; // le pick-up affiche torche au lieu de lance
   hudState.troopsOut = troops.deployed; // libellé du clic droit du VTP
+  hudState.rescueOut = rescue.deployed; // libellé du clic droit de l'ambulance
+  hudState.aboard = rescue.aboard;      // victimes à bord (ligne Secours)
+  hudState.capacity = rescue.capacity;
+  hudState.saved = rescue.saved;
   hudState.convoyActive = convoy.active;
   hudState.escortHeld = heldEscort() !== null;
   hudState.camYaw = camYaw;
@@ -1237,30 +1518,31 @@ function updateHUD(dt) {
 // rebond d'ambiance, étalonnage (saturation + split-tone) et bloom. Le look
 // vient de la direction artistique, pas du GPU : ce sont juste des couleurs. ---
 const AMBIANCES = {
-  jour: { // journée Firewatch : ciel pâle lavé de chaud, brume crème
-    skyTop: '#9fbcd0', skyBottom: '#eee8d2', fog: '#e9e2ca',
-    sun: '#ffe3ae', sunI: 2.5, hemiSky: '#e6ead6', hemiGround: '#98a55e', hemiI: 1.15,
+  jour: { // journée Firewatch : brume un peu plus froide/dense (le lointain
+    // recule au lieu de délaver), étalonnage à peine plus affirmé.
+    skyTop: '#93b9d6', skyBottom: '#e6ebd9', fog: '#cdd6d0',
+    sun: '#ffe2aa', sunI: 2.75, hemiSky: '#dfe9f0', hemiGround: '#7d8a4f', hemiI: 0.98,
     sunOff: [90, 85, 40],
-    warm: '#fff0d8', cool: '#e6ebdf', sat: 1.15, bloom: 0.4,
+    warm: '#ffeed2', cool: '#dbe6e8', sat: 1.15, contrast: 1.035, bloom: 0.4,
   },
   doree: { // fin d'après-midi : lumière rasante ambrée, brume dorée
     skyTop: '#7ea6c9', skyBottom: '#ffd9a0', fog: '#f2c88f',
     sun: '#ffc26b', sunI: 2.6, hemiSky: '#ffd9b0', hemiGround: '#8f7a4a', hemiI: 1.0,
     sunOff: [115, 50, 28],
-    warm: '#ffe3c0', cool: '#d8e0f0', sat: 1.25, bloom: 0.5,
+    warm: '#ffe3c0', cool: '#d8e0f0', sat: 1.25, contrast: 1.04, bloom: 0.5,
   },
   crepuscule: { // soleil couchant : ciel peche/pourpre, ombres violacees -
     // le rebond au sol reste NEUTRE (brun) pour ne pas noyer la scene de rouge
     skyTop: '#6e5a7a', skyBottom: '#ff9d5c', fog: '#d98a63',
     sun: '#ffb060', sunI: 2.0, hemiSky: '#c98a70', hemiGround: '#4a4238', hemiI: 1.0,
     sunOff: [125, 34, 22], night: true,
-    warm: '#ffd9b0', cool: '#8a7a9e', sat: 1.15, bloom: 0.55,
+    warm: '#ffd9b0', cool: '#8a7a9e', sat: 1.15, contrast: 1.04, bloom: 0.55,
   },
   nuit: { // nuit de pleine lune : bleus profonds, phares et gyros font la scene
     skyTop: '#0e1826', skyBottom: '#26314a', fog: '#20293c',
     sun: '#a9c4e8', sunI: 0.85, hemiSky: '#2e3d58', hemiGround: '#1e2419', hemiI: 0.55,
     sunOff: [60, 100, 30], night: true,
-    warm: '#c8d2e8', cool: '#9aa8cc', sat: 0.85, bloom: 0.6,
+    warm: '#c8d2e8', cool: '#9aa8cc', sat: 0.85, contrast: 1.03, bloom: 0.6,
   },
 };
 
@@ -1276,14 +1558,14 @@ const sunOff = new THREE.Vector3(90, 85, 40);
 // applyAmbiance puis on lerp vers ce look selon la densité de feu. ---
 const atmoBase = {
   fog: new THREE.Color(), skyTop: new THREE.Color(), skyBottom: new THREE.Color(),
-  warm: new THREE.Color(), cool: new THREE.Color(), sat: 1,
+  warm: new THREE.Color(), cool: new THREE.Color(), sat: 1, contrast: 1.1,
 };
 const SMOKE_ATMO = {
   fog: new THREE.Color('#93745a'), skyTop: new THREE.Color('#6a5240'),
   skyBottom: new THREE.Color('#b87344'), warm: new THREE.Color('#cd7a34'),
   cool: new THREE.Color('#66503a'),
 };
-const BASE_EXPOSURE = 1.35;
+const BASE_EXPOSURE = 1.3;
 let atmoImm = 0;                 // immersion lissée 0..1
 let immLightsSaved = null;       // état des phares avant immersion (pour restaurer)
 const _atmoTmp = new THREE.Color();
@@ -1313,6 +1595,7 @@ function applyAmbiance(name) {
   gradePass.uniforms.warm.value.set(a.warm);
   gradePass.uniforms.cool.value.set(a.cool);
   gradePass.uniforms.saturation.value = a.sat;
+  gradePass.uniforms.contrast.value = a.contrast ?? 1.1;
   bloom.strength = a.bloom;
   // Mémorise le look de base : l'immersion incendie s'y superpose chaque frame
   atmoBase.fog.set(a.fog);
@@ -1321,12 +1604,13 @@ function applyAmbiance(name) {
   atmoBase.warm.set(a.warm);
   atmoBase.cool.set(a.cool);
   atmoBase.sat = a.sat;
+  atmoBase.contrast = a.contrast ?? 1.1;
 }
 
 // Rétablit l'ambiance de base (aucune immersion) - vue tactique et hors-feu.
 function restoreBaseAtmo(wideFog) {
-  scene.fog.near = wideFog ? 600 : 90;
-  scene.fog.far = wideFog ? Math.max(2600, cmdAlt * 12) : 420;
+  scene.fog.near = wideFog ? 600 : 70;
+  scene.fog.far = wideFog ? Math.max(2600, cmdAlt * 12) : 355;
   scene.fog.color.copy(atmoBase.fog);
   sky.material.uniforms.top.value.copy(atmoBase.skyTop);
   sky.material.uniforms.bottom.value.copy(atmoBase.skyBottom);
@@ -1335,6 +1619,7 @@ function restoreBaseAtmo(wideFog) {
   gradePass.uniforms.warm.value.copy(atmoBase.warm);
   gradePass.uniforms.cool.value.copy(atmoBase.cool);
   gradePass.uniforms.saturation.value = atmoBase.sat;
+  gradePass.uniforms.contrast.value = atmoBase.contrast;
 }
 
 // Bascule progressivement l'atmosphère vers le « dedans du feu ».
@@ -1365,8 +1650,8 @@ function updateFireAtmosphere(dt) {
   else if (k < 0.15 && immLightsSaved !== null) { setAllLights(immLightsSaved); immLightsSaved = null; }
   if (k < 0.003) { restoreBaseAtmo(false); return; }
   // Visibilité réduite mais pas étouffante quand on est dans la fumée
-  scene.fog.near = 90 + (20 - 90) * k;
-  scene.fog.far = 420 + (150 - 420) * k;
+  scene.fog.near = 70 + (20 - 70) * k;
+  scene.fog.far = 355 + (150 - 355) * k;
   scene.fog.color.copy(atmoBase.fog).lerp(SMOKE_ATMO.fog, k * 0.85);
   // Ciel : horizon embrasé, à peine assombri
   sky.material.uniforms.top.value.copy(atmoBase.skyTop).lerp(SMOKE_ATMO.skyTop, k);
@@ -1397,7 +1682,8 @@ function applySetting(key) {
       canadairAI.cooldownTime = settings.canadairCd;
       break;
     case 'heliCd': heli.cooldownTime = settings.heliCd; break;
-    case 'brigadeCount': brigade.desiredCount = settings.brigadeCount; break;
+    case 'brigadeComp': brigade.setComposition(settings.brigadeComp); break;
+    case 'convoyComp': convoy.setComposition(settings.convoyComp); break;
     case 'grass':
     case 'wheat':
       setVegVisible(settings.grass, settings.wheat);
@@ -1405,7 +1691,9 @@ function applySetting(key) {
       terrain.update(car.pos.x, car.pos.z, 100);
       break;
     case 'renderScale': applyRenderSize(); break;
-    case 'ao': gtao.enabled = settings.ao; break;
+    case 'ao': updateGtaoMode(); break;
+    case 'dof': updateGtaoMode(); break;
+    case 'chromatic': gradePass.uniforms.ca.value = settings.chromatic ? 1 : 0; break;
     case 'shadowHigh': {
       const size = settings.shadowHigh ? 2048 : 1024;
       sun.shadow.mapSize.set(size, size);
@@ -1445,7 +1733,7 @@ function respawnBiome(b) {
 }
 
 const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; audio.setPaused(p); });
-for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeCount', 'renderScale', 'ao', 'shadowHigh', 'msaa', 'volMaster']) applySetting(k);
+for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeComp', 'convoyComp', 'renderScale', 'ao', 'dof', 'chromatic', 'shadowHigh', 'msaa', 'volMaster']) applySetting(k);
 
 // --- Chauffe complète au lancement (anti-freeze, comme l'écran
 // « compilation des shaders » des vrais jeux) ---
@@ -1475,13 +1763,22 @@ for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'ca
   const bootModel = car.model;
   const wasBeacons = car.beaconsOn;
   if (!wasBeacons) car.toggleBeacons(); // miroirs visibles → buffers uploadés
-  for (const m of ['ccf', 'pickup', 'vtp']) {
+  // Le cache de meshes (_builds) est PAR VÉHICULE : chauffer le camion du
+  // joueur ne prépare rien pour les escortes. Comme leur modèle est désormais
+  // changeable en jeu (A/E/W + Tab), on chauffe le joueur ET les escortes sur
+  // TOUS les modèles - sinon le premier changement d'une escorte reconstruit
+  // un camion entier en pleine partie (gros freeze). Les escortes passent
+  // toutes au même modèle à chaque étape : une seule frame les uploade toutes.
+  for (const m of ['ccf', 'pickup', 'vtp', 'ambu']) {
     car.setModel(m);
+    for (const t of convoy.pool) t.setModel(m);
     if (car.torchFx) car.torchFx.group.visible = true; // flamme uploadée aussi
     composer.render(); // vraie frame : programmes + ombres + uploads GPU
     if (car.torchFx) car.torchFx.group.visible = false;
   }
   car.setModel(bootModel);
+  // Escortes remises sur la composition choisie (réglages persistés)
+  convoy.pool.forEach((t, i) => t.setModel(convoy.models[i] || 'ccf'));
   if (!wasBeacons) car.toggleBeacons();
   for (const t of convoy.pool) { t.mesh.visible = false; t.parked = true; }
   composer.render(); // configuration de base (sans renforts)
@@ -1496,6 +1793,11 @@ for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'ca
   }
 }
 
+// Sonde de dev (console navigateur) : accès rapide aux systèmes pour tester
+window.__pyr = { fire, car, convoy, troops, escortTroops, brigade, rescue,
+  igniteFront(d = 45) { const z = car.pos.z + d; for (let i = 0; i < 22; i++) fire.ignite(car.pos.x + (Math.random() - 0.5) * 30, z + (Math.random() - 0.5) * 30); },
+  get command() { return commandMode; } };
+
 // --- Boucle principale ---
 const clock = new THREE.Clock();
 
@@ -1504,6 +1806,7 @@ let worldTime = 0;
 function loop() {
   requestAnimationFrame(loop);
   const dt = Math.min(clock.getDelta(), 1 / 30);
+  const tSim = performance.now();
 
   // Multijoueur : tourne MÊME en pause - les équipiers continuent de jouer
   // pendant que notre menu est ouvert, leurs camions doivent vivre
@@ -1528,11 +1831,42 @@ function loop() {
     updateAim(dt);
     updateTorch(dt);
     troops.update(dt, fire, car);
+    rescue.update(dt, fire, car);
+    // Équipes des ESCORTES : chacune vit sur SON camion (le VTP creuse sa
+    // propre tranchée, l'ambulance ramasse ses propres victimes dans ses
+    // propres places). Une escorte qui change de modèle rembarque la sienne.
+    for (let i = 0; i < escortTroops.length; i++) {
+      const t = convoy.trucks[i];
+      const vtpSq = escortTroops[i];
+      const ambuSq = rescue.squads[i + 1];
+      const onVtp = !!t && t.model === 'vtp' && convoy.active;
+      const onAmbu = !!t && t.model === 'ambu' && convoy.active;
+      if (onVtp) {
+        vtpSq.update(dt, fire, t);
+        t.doorOpen = vtpSq.doorOpen();
+      } else if (vtpSq.deployed) {
+        vtpSq.instantBoard();
+      }
+      if (ambuSq) {
+        if (onAmbu) {
+          ambuSq.update(dt, t);
+          t.doorOpen = ambuSq.doorOpen();
+        } else if (ambuSq.deployed) {
+          ambuSq.instantBoard();
+        }
+      }
+    }
     // Porte coulissante asservie à l'équipe : ouverte dès qu'elle est dehors
     if (car.model === 'vtp') car.doorOpen = troops.doorOpen();
+    // Battants arrière de l'ambulance asservis à l'équipe de secours
+    if (car.model === 'ambu') car.doorOpen = rescue.doorOpen();
     fire.travel = distance;
     fire.update(dt, worldTime, car.pos);
     updateFireAtmosphere(dt);
+    // Fumée masquée à la demande en vue tactique (lecture du sol pour tracer
+    // les zones d'hélico/Canadair) - visible partout ailleurs
+    fire.smokeMesh.visible = !(commandMode && hideSmoke);
+    smokeToggle.style.display = commandMode ? 'flex' : 'none';
     paint.update(worldTime);
     // Vue aérienne : herbe masquée - les brins subpixels scintillaient
     // (flashs au sol) une fois passés dans le sharpen et le bloom
@@ -1541,6 +1875,7 @@ function loop() {
     updateCamera(dt);
     updateCursor();
     updateHUD(dt);
+    gps.update(dt, car, fire, convoy, camYaw);
     audio.update(dt, {
       car, fire, convoy, brigade, heli,
       canadairs: [canadair, canadair2, canadairAI],
@@ -1555,7 +1890,32 @@ function loop() {
     gradePass.uniforms.time.value = worldTime;
   }
 
+  // Profondeur de champ : active seulement hors vue tactique (le flou du
+  // lointain gênerait la lecture de la carte). Bascule d'un booléen : gratuit.
+  dofPass.enabled = settings.dof && !commandMode;
+
+  const tRender = performance.now();
   composer.render();
+
+  // Compteur F3 : le comptage des camions (boucles) n'est fait que s'il est
+  // affiché ; frame() doit être appelé même replié (remise à zéro de info)
+  let perfExtra = null;
+  if (perf.visible) {
+    let trucks = 1;
+    let ghosts = 0;
+    convoy.forEach(() => trucks++);
+    brigade.forEach(() => trucks++);
+    mp.forEach(() => ghosts++);
+    perfExtra = {
+      drops: water.nDrops,
+      flames: fire.flames.length,
+      smoke: fire.smokeMesh.count,
+      cells: fire.active.size,
+      trucks,
+      ghosts,
+    };
+  }
+  perf.frame(tRender - tSim, performance.now() - tRender, perfExtra);
 }
 
 loop();

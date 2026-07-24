@@ -11,16 +11,16 @@ export function setNightLights(v) { NIGHT = v; }
 // Physique arcade : vitesse 2D avant/latéral, braquage modèle bicyclette.
 const ACCEL = 22;
 const BRAKE = 34;
-const MAX_SPEED = 38;         // asymptote ; pointe réelle ~80 km/h (frein aéro)
+const MAX_SPEED = 60;         // asymptote ; pointe réelle ~80 km/h (frein aéro)
 const DRAG = 0.4;
 const WHEELBASE = 3.7;
-const STEER_MAX = 0.52;
-const STEER_FALLOFF = 0.09;
-const YAW_MAX = 1.6;
+const STEER_MAX = 0.64;       // lock un peu plus franc → rayon de braquage plus court à basse vitesse
+const STEER_FALLOFF = 0.085;  // le lock se referme un chouïa moins vite avec la vitesse
+const YAW_MAX = 1.7;
 const GRAVITY = 16;
 
-const GRIP_TRAIL = 7;
-const GRIP_GRASS = 4.5;
+const GRIP_TRAIL = 7.5;       // piste : plus d'accroche latérale → placement net
+const GRIP_GRASS = 5.6;       // hors-piste : moins de glisse molle (précision) sans tuer le dérapage
 const GRIP_HANDBRAKE = 2;
 
 // Boîte de vitesses AUTOMATIQUE : vitesse (m/s) atteinte au régime max de
@@ -135,6 +135,38 @@ function makeBeaconMats() {
     barLensA: frosted(),
     barLensB: frosted(),
   };
+}
+
+// --- PARITÉ D'ÉCLAIRAGE. three.js recompile TOUS les matériaux dès que le
+// nombre de lumières visibles change - et le compte est suivi PAR TYPE
+// (NUM_SPOT_LIGHTS / NUM_POINT_LIGHTS sont des defines de shader). Un modèle
+// avec moins de projecteurs qu'un autre provoquait donc un gros freeze à
+// chaque changement de véhicule (l'ambulance en a 6, les autres 4).
+// On complète ici chaque modèle jusqu'au budget commun avec des lumières
+// INERTES (intensité 0) rangées dans beacons.pads - update() n'y touche
+// jamais, et stripRealLights les retire comme les autres.
+const SPOT_BUDGET = 6;  // projecteurs par carrosserie (hors phares _spot)
+const POINT_BUDGET = 1; // le pick-up porte en plus la lampe de sa torche
+function addLightParity(parent, beacons) {
+  beacons.pads = [];
+  // Ce qui est DÉJÀ posé sur la carrosserie (torche du pick-up comprise)
+  let ns = 0;
+  let np = 0;
+  parent.traverse((o) => {
+    if (o.isSpotLight) ns++;
+    else if (o.isPointLight) np++;
+  });
+  for (; np < POINT_BUDGET; np++) {
+    const p = new THREE.PointLight('#000000', 0, 0.1);
+    parent.add(p);
+    beacons.pads.push(p);
+  }
+  for (; ns < SPOT_BUDGET; ns++) {
+    const s = new THREE.SpotLight('#000000', 0, 0.1, 0.1, 1, 1);
+    s.target.position.set(0, -1, 0);
+    parent.add(s, s.target);
+    beacons.pads.push(s);
+  }
 }
 
 // Lance incendie articulée partagée par tous les véhicules : col de cygne
@@ -566,11 +598,7 @@ function buildTruckMesh() {
   // tous les modèles exposent le même compte de lumières pour que changer de
   // véhicule ne change jamais le nombre de lumières (sinon three.js
   // recompile tous les shaders → freeze).
-  {
-    const pad = new THREE.PointLight('#000000', 0, 0.1);
-    bodyG.add(pad);
-    beacons.pads = [pad];
-  }
+  addLightParity(bodyG, beacons);
 
   // ===== GARDE-BOUE : arc lisse noir, voûte jointive avec les parois du puits =====
   const archGeo = box(0.52, 0.1, 0.36);
@@ -942,14 +970,7 @@ function buildPickupMesh() {
     rotor.add(sweep, sweep.target);
     beacons.sweeps.push(sweep);
   }
-  // Spot de parité INERTE : un seul gyro ici contre deux sur le CCF/VTP -
-  // même compte de lumières sur tous les modèles (voir CCF)
-  {
-    const pad = new THREE.SpotLight('#000000', 0, 0.1, 0.5);
-    pad.position.set(0, 0.5, 0);
-    bodyG.add(pad, pad.target);
-    beacons.pads = [pad];
-  }
+  // (parité d'éclairage appliquée plus bas, APRÈS la lampe du chalumeau)
 
   // ===== FEUX ARRIÈRE + PARE-CHOCS =====
   for (const sx of [-1, 1]) {
@@ -996,6 +1017,9 @@ function buildPickupMesh() {
     bodyG.add(g);
     return { group: g, inner, outer, light };
   })();
+  // Parité : un seul gyro ici contre deux sur le CCF/VTP, mais une lampe de
+  // chalumeau en plus - appelée APRÈS elle pour qu'elle soit comptée
+  addLightParity(bodyG, beacons);
 
   // ===== ÉLARGISSEURS D'AILE + BAVETTES =====
   // Arc plus large que la caisse (il masque la jonction pneu/carrosserie),
@@ -1233,7 +1257,7 @@ function buildVtpMesh() {
     p(box(0.05, 0.1, 0.16), dark, -0.012, 0.74, 0.5, false);     // galets bas
     p(box(0.05, 0.1, 0.16), dark, -0.012, 0.74, -0.5, false);
     bodyG.add(g);
-    return { group: g, baseX, baseZ, pop: 0.18 };
+    return { type: 'slide', group: g, baseX, baseZ, pop: 0.18 };
   })();
   // Renfoncement d'entrée : fond d'habitacle SOMBRE plaqué sur le flanc
   // (couvre le rouge), banquette suggérée, seuil, jambages - porte ouverte on
@@ -1275,7 +1299,7 @@ function buildVtpMesh() {
     add(cylZ(0.028, 3.8, 8), steelDark, s * 1.05, 2.46, -0.72, null, false); // gouttière
     add(box(0.02, 0.07, 3.8), yellow, s * 1.05, 2.32, -0.68, null, false);   // liseré jaune de pavillon
   }
-  add(box(1.84, 0.07, 0.02), yellow, 0, 2.32, -2.79, null, false); // liseré arrière (contenu dans les battants)
+  // (plus de liseré jaune arrière continu : chaque battant porte sa propre bande)
   add(rbox(1.86, 0.08, 0.24, 0.03), white, 0, 2.51, 1.46);         // casquette au-dessus du pare-brise
   {
     // Hachures sur la pente du capot (comme sur les Master SDIS)
@@ -1302,39 +1326,42 @@ function buildVtpMesh() {
   add(cylX(0.085, 0.03, 12), steelDark, 1.055, 0.84, -0.52, null, false);
   add(cylX(0.055, 0.05, 12), steel, 1.062, 0.84, -0.52, null, false);
 
-  // ===== ARRIÈRE : deux battants EN RELIEF, vitres, hachures, feux, détails
-  // (tout posé nettement en saillie de la face pour bien ressortir) =====
+  // ===== ARRIÈRE : deux battants IDENTIQUES à ceux de l'ambulance, mais FIXES
+  // (le VTP embarque son équipe par la porte coulissante, pas par l'arrière).
+  // Face fixe : tours de feux d'angle, feu stop, jointure centrale, seuil,
+  // pare-chocs. Les LED de gyro des coins sont ajoutées en SIGNALISATION. =====
+  // Fond sombre + cadre noir de l'ouverture (identiques à l'ambulance) : les
+  // vitres des battants montrent un intérieur sombre, le contour est encadré
+  add(box(1.6, 1.66, 0.02), cabin, 0, 1.62, -2.74, null, false);            // fond noir
+  add(box(1.66, 0.05, 0.03), black, 0, 2.43, -2.745, null, false);          // traverse haute
+  add(box(1.66, 0.05, 0.03), black, 0, 0.81, -2.745, null, false);          // traverse basse
+  add(box(0.05, 1.66, 0.03), black, 0.81, 1.62, -2.745, null, false);       // montant droit
+  add(box(0.05, 1.66, 0.03), black, -0.81, 1.62, -2.745, null, false);      // montant gauche
+  add(box(0.05, 1.58, 0.04), bodyDark, 0, 1.62, -2.745, null, false);       // joint central
   for (const s of [-1, 1]) {
-    add(rbox(0.92, 1.82, 0.06, 0.03), body, s * 0.47, 1.5, -2.75);           // battant en relief
-    add(box(0.7, 0.5, 0.04), black, s * 0.47, 1.96, -2.79, null, false);     // cadre de vitre haute
-    add(box(0.62, 0.42, 0.04), glass, s * 0.47, 1.96, -2.81, null, false);   // vitre de battant
-    add(rbox(0.05, 0.05, 0.22, 0.01), steel, s * 0.18, 1.18, -2.83, null, false); // poignée verticale
-    // Charnières nettement DEVANT la face du battant (-2.78) : coplanaires
-    // avec elle, elles scintillaient en z-fighting. La charnière haute passe
-    // SOUS le liseré jaune (2.285) pour ne pas le traverser.
-    for (const hy of [2.18, 0.82]) add(box(0.06, 0.16, 0.07), steelDark, s * 0.9, hy, -2.765, null, false);
+    add(rbox(0.2, 0.64, 0.1, 0.02), black, s * 0.9, 1.22, -2.78);
+    add(box(0.14, 0.18, 0.05), redLens, s * 0.9, 1.42, -2.84, null, false);
+    add(box(0.14, 0.15, 0.05), amber, s * 0.9, 1.22, -2.84, null, false);
+    add(box(0.14, 0.15, 0.05), revLens, s * 0.9, 1.03, -2.84, null, false);
   }
-  add(box(0.05, 1.82, 0.1), bodyDark, 0, 1.5, -2.78, null, false);           // jointure centrale (creux)
-  // Bandeau de hachures réglementaires (slab en relief -> toujours visible)
-  add(new THREE.BoxGeometry(1.36, 0.6, 0.05), chevronMat, 0, 0.98, -2.8, null, false);
-  // Feux arrière en tours + gabarits hauts + feu stop surélevé
-  for (const s of [-1, 1]) {
-    add(rbox(0.22, 0.64, 0.1, 0.02), black, s * 0.82, 1.22, -2.8);
-    add(box(0.16, 0.18, 0.05), redLens, s * 0.82, 1.42, -2.86, null, false);
-    add(box(0.16, 0.15, 0.05), amber, s * 0.82, 1.22, -2.86, null, false);
-    add(box(0.16, 0.15, 0.05), revLens, s * 0.82, 1.03, -2.86, null, false);
-    // Feux de gabarit FINS juste au-dessus des battants (haut à 2.41)
-    add(box(0.14, 0.05, 0.06), black, s * 0.86, 2.46, -2.76, null, false);
-    add(box(0.1, 0.032, 0.03), redLens, s * 0.86, 2.46, -2.8, null, false);
-  }
-  add(box(0.54, 0.05, 0.06), black, 0, 2.46, -2.76, null, false);            // boîtier du feu stop (au ras des battants)
-  add(box(0.46, 0.032, 0.03), redLens, 0, 2.46, -2.8, null, false);          // feu stop surélevé
-  // Plaque sur le battant GAUCHE (comme sur les Master)
-  add(box(0.4, 0.13, 0.03), white, -0.45, 0.92, -2.8, null, false);
-  // Pare-chocs + marchepied central, bavettes
-  add(rbox(1.96, 0.3, 0.3, 0.04), black, 0, 0.56, -2.76);                    // pare-chocs
-  add(box(0.8, 0.06, 0.24), steelDark, 0, 0.72, -2.9, null, false);          // marchepied
+  add(box(0.54, 0.05, 0.06), black, 0, 2.46, -2.74, null, false);           // boîtier du feu stop
+  add(box(0.46, 0.032, 0.03), redLens, 0, 2.46, -2.78, null, false);        // feu stop surélevé
+  add(box(1.5, 0.14, 0.14), steelDark, 0, 0.76, -2.66, null, false);        // seuil de coffre
+  add(rbox(1.96, 0.3, 0.3, 0.04), black, 0, 0.56, -2.76);                   // pare-chocs
+  add(box(0.8, 0.06, 0.24), steelDark, 0, 0.72, -2.9, null, false);         // marchepied
   for (const s of [-1, 1]) add(box(0.34, 0.34, 0.03), black, s * 0.88, 0.36, -2.52, null, false); // bavettes
+  // Les deux battants (mêmes cotes que l'ambulance), posés EN DUR (non ouvrants)
+  for (const s of [-1, 1]) {
+    const cx = s * 0.39;
+    add(rbox(0.74, 1.58, 0.06, 0.03), body, cx, 1.62, -2.75);                // panneau (bas relevé au-dessus du pare-chocs)
+    add(box(0.6, 0.44, 0.04), black, cx, 1.98, -2.78, null, false);          // cadre de vitre
+    add(box(0.52, 0.36, 0.04), glass, cx, 1.98, -2.80, null, false);         // vitre
+    add(box(0.66, 0.09, 0.02), yellow, cx, 1.5, -2.78, null, false);         // bande jaune propre au battant
+    add(new THREE.BoxGeometry(0.62, 0.4, 0.04), chevronMat, cx, 1.24, -2.79, null, false); // hachures
+    add(rbox(0.05, 0.05, 0.14, 0.01), steel, s * 0.10, 1.66, -2.81, null, false); // poignée courte au joint
+    for (const hy of [2.16, 1.04]) add(box(0.06, 0.16, 0.07), steelDark, s * 0.81, hy, -2.73, null, false); // charnières
+  }
+  add(box(0.4, 0.13, 0.03), white, -0.39, 0.92, -2.79, null, false);        // plaque sur le battant gauche
 
   // ===== AVANT : calandre chromée type Renault + losange, optiques =====
   add(rbox(1.34, 0.34, 0.06, 0.02), dark, 0, 1.04, 2.66, null, false);
@@ -1386,6 +1413,12 @@ function buildVtpMesh() {
   for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
     add(box(0.2, 0.05, 0.03), mat, sx * 0.34, 1.08, 2.7, null, false);
   }
+  // LEDs de gyro dans les COINS SUPÉRIEURS arrière (remplacent les anciens feux
+  // de gabarit rouges) : clignotent en alterné avec la calandre
+  for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
+    add(box(0.16, 0.06, 0.06), black, sx * 0.92, 2.46, -2.74, null, false);
+    add(box(0.12, 0.04, 0.04), mat, sx * 0.92, 2.46, -2.79, null, false);
+  }
   // Reflets au sol devant la calandre en SPOT dirige vers la piste (flash
   // alterné, sans retour de lumiere sur la carrosserie)
   for (const sx of [-1, 1]) {
@@ -1404,11 +1437,7 @@ function buildVtpMesh() {
     beacons.sweeps.push(sweep);
   }
   // Lumière de parité INERTE (torche du pick-up) - voir CCF
-  {
-    const pad = new THREE.PointLight('#000000', 0, 0.1);
-    bodyG.add(pad);
-    beacons.pads = [pad];
-  }
+  addLightParity(bodyG, beacons);
 
   // ===== PASSAGES DE ROUE : vraie ARCHE ouverte comme sur les autres
   // véhicules - arc noir par-dessus le flanc + garniture en retrait qui
@@ -1490,6 +1519,393 @@ function buildVtpMesh() {
   };
 }
 
+// AMBULANCE (VSAV) : reprend la caisse du VTP, mais SANS porte coulissante
+// (flancs symétriques vitrés), avec DEUX RAMPES LUMINEUSES sur le pavillon
+// (une à l'avant, une à l'arrière) au lieu des gyrophares rotatifs, et les
+// DEUX BATTANTS ARRIÈRE qui s'ouvrent réellement (charnières extérieures).
+function buildAmbulanceMesh() {
+  const truck = new THREE.Group();
+  const bodyG = new THREE.Group();
+  truck.add(bodyG);
+
+  const { red: body, redDark: bodyDark, yellow, black, dark, cabin, glass, glassLit, steel, steelDark, white, amber } = SHARED;
+  const { lens, redLens, revLens } = makeLampMats();
+
+  const add = (geo, mat, x, y, z, rot, shadow = true) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    m.castShadow = shadow;
+    bodyG.add(m);
+    return m;
+  };
+
+  // ===== CHÂSSIS & PUITS DE ROUE (identiques au VTP) =====
+  add(rbox(1.5, 0.26, 4.9, 0.05), dark, 0, 0.46, 0);
+  for (const az of [V_WHEEL_Z, -V_WHEEL_Z]) add(cylX(0.08, 1.72, 10), steelDark, 0, V_WHEEL_R, az);
+  add(cylZ(0.055, 3.3, 8), steelDark, 0, V_WHEEL_R, 0);
+  for (const s of [-1, 1]) {
+    add(box(0.44, 0.5, 1.3), black, s * 0.72, 0.74, V_WHEEL_Z, null, false);
+    add(box(0.44, 0.5, 1.3), black, s * 0.72, 0.74, -V_WHEEL_Z, null, false);
+  }
+
+  // ===== CORPS MONOBLOC (profil extrudé, identique au VTP) =====
+  {
+    const prof = new THREE.Shape();
+    prof.moveTo(2.7, 0.6);
+    prof.lineTo(-2.62, 0.6);
+    prof.lineTo(-2.62, 1.26);
+    prof.lineTo(-2.16, 1.46);
+    prof.lineTo(-1.4, 2.54);
+    prof.lineTo(2.7, 2.54);
+    prof.closePath();
+    const geo = new THREE.ExtrudeGeometry(prof, {
+      depth: 2.0, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2,
+    });
+    geo.rotateY(Math.PI / 2);
+    geo.translate(-1.0, 0, 0);
+    const m = new THREE.Mesh(geo, body);
+    m.castShadow = true;
+    bodyG.add(m);
+  }
+
+  // ===== PARE-BRISE (identique au VTP) =====
+  const wsR = -0.613;
+  add(box(1.66, 0.82, 0.03), black, 0, 1.96, 1.84, [wsR, 0, 0], false);
+  add(box(1.56, 0.74, 0.05), glass, 0, 1.96, 1.87, [wsR, 0, 0]);
+  add(box(1.54, 0.09, 0.04), glassLit, 0, 2.19, 1.68, [wsR, 0, 0], false);
+  add(box(0.46, 0.03, 0.05), black, -0.38, 1.66, 2.05, [wsR, 0, 0], false);
+  add(box(0.46, 0.03, 0.05), black, 0.38, 1.66, 2.05, [wsR, 0, 0], false);
+
+  // ===== PORTES AVANT (identiques au VTP) =====
+  const frontDoor = (sx) => {
+    const s = new THREE.Shape();
+    s.moveTo(-1.15, 2.24);
+    s.lineTo(-0.34, 2.24);
+    s.lineTo(-0.34, 0.72);
+    s.lineTo(-1.15, 0.72);
+    s.closePath();
+    const g = new THREE.ExtrudeGeometry(s, {
+      depth: 0.06, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.015, bevelSegments: 1,
+    });
+    g.rotateY(Math.PI / 2);
+    g.translate(sx < 0 ? -1.06 : 1.0, 0, 0);
+    const m = new THREE.Mesh(g, body);
+    m.castShadow = true;
+    bodyG.add(m);
+  };
+  for (const sx of [-1, 1]) {
+    frontDoor(sx);
+    add(box(0.06, 0.7, 0.56), black, sx * 1.08, 1.84, 0.74, null, false);
+    add(box(0.05, 0.62, 0.48), glass, sx * 1.095, 1.84, 0.74, null, false);
+    add(rbox(0.05, 0.04, 0.18, 0.01), steel, sx * 1.1, 1.3, 0.48, null, false);
+    add(box(0.02, 0.1, 0.74), yellow, sx * 1.082, 0.98, 0.74, null, false);
+    add(box(0.16, 0.03, 0.04), dark, sx * 1.08, 2.04, 1.5, null, false);
+    add(rbox(0.1, 0.3, 0.08, 0.02), dark, sx * 1.18, 2.0, 1.52);
+    add(box(0.07, 0.24, 0.02), glassLit, sx * 1.22, 2.0, 1.53, null, false);
+  }
+  // Custodes triangulaires (identiques au VTP)
+  {
+    const { blackDS, glassDS } = SHARED;
+    const tri = (m, p1, p2, p3) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([...p1, ...p2, ...p3], 3));
+      g.computeVertexNormals();
+      bodyG.add(new THREE.Mesh(g, m));
+    };
+    for (const s of [-1, 1]) {
+      tri(blackDS, [s * 1.048, 1.66, 1.68], [s * 1.048, 1.66, 1.22], [s * 1.048, 2.2, 1.26]);
+      tri(glassDS, [s * 1.055, 1.72, 1.58], [s * 1.055, 1.72, 1.3], [s * 1.055, 2.08, 1.33]);
+    }
+  }
+
+  // ===== FLANCS SYMÉTRIQUES : caisse pleine + deux baies vitrées par côté
+  // (pas de porte coulissante - l'accès se fait par l'arrière) =====
+  for (const sx of [-1, 1]) {
+    add(box(0.05, 0.7, 0.72), black, sx * 1.05, 1.84, -0.5, null, false);
+    add(box(0.05, 0.62, 0.64), glass, sx * 1.062, 1.84, -0.5, null, false);
+    add(box(0.05, 0.7, 1.4), black, sx * 1.05, 1.84, -1.8, null, false);
+    add(box(0.05, 0.62, 1.32), glass, sx * 1.062, 1.84, -1.8, null, false);
+  }
+
+  // ===== LIVRÉE & PAVILLON (identiques au VTP) =====
+  const chevronMat = sharedChevronMat();
+  add(rbox(2.0, 0.1, 3.9, 0.05), white, 0, 2.57, -0.72);
+  for (const rx of [-0.66, -0.22, 0.22, 0.66]) {
+    add(rbox(0.09, 0.05, 3.4, 0.02), white, rx, 2.64, -0.78, null, false);
+  }
+  for (const s of [-1, 1]) {
+    add(cylZ(0.028, 3.8, 8), steelDark, s * 1.05, 2.46, -0.72, null, false);
+    add(box(0.02, 0.07, 3.8), yellow, s * 1.05, 2.32, -0.68, null, false);
+  }
+  add(rbox(1.86, 0.08, 0.24, 0.03), white, 0, 2.51, 1.46);
+  {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.36), chevronMat);
+    p.position.set(0, 1.42, 2.38);
+    p.rotation.x = -Math.PI / 2 + 0.42;
+    bodyG.add(p);
+  }
+
+  // ===== RELIEF DE FLANC : bande jaune CONTINUE des deux côtés (aucune porte
+  // coulissante à contourner), moulure haute, répétiteurs, trappe =====
+  for (const s of [-1, 1]) {
+    add(box(0.02, 0.1, 4.2), yellow, s * 1.052, 0.98, -0.42, null, false);
+    add(box(0.02, 0.05, 4.0), bodyDark, s * 1.048, 2.28, -0.6, null, false);
+    add(box(0.03, 0.06, 0.14), amber, s * 1.055, 1.24, 2.0, null, false);
+  }
+  add(cylX(0.085, 0.03, 12), steelDark, 1.055, 0.84, -0.52, null, false);
+  add(cylX(0.055, 0.05, 12), steel, 1.062, 0.84, -0.52, null, false);
+
+  // ===== ARRIÈRE : DEUX BATTANTS OUVRANTS sur charnières extérieures =====
+  // Éléments FIXES de la face arrière : montants d'angle avec feux, jointure
+  // centrale, feu stop, pare-chocs. Les BATTANTS (panneau + vitre + hachures +
+  // poignée) pivotent, portés par deux groupes charnières.
+  // RENFONCEMENT SOMBRE de l'ouverture : le corps monobloc a une paroi arrière
+  // rouge pleine ; on la MASQUE par un fond sombre + un cadre de parois peu
+  // profondes, tout en sombre → battants ouverts, on lit un vrai compartiment
+  // noir (comme le renfoncement que la porte coulissante du VTP découvre).
+  // Fond sombre glissé dans le volume des battants (z ∈ [-2.78,-2.72]), BIEN en
+  // avant de la tôle rouge du corps (z≈-2.70) qu'il masque - écart franc pour
+  // éviter le z-fighting → carré noir net vu portes ouvertes
+  add(box(1.6, 1.66, 0.02), cabin, 0, 1.62, -2.74, null, false);     // fond noir
+  // Cadre noir du contour de l'ouverture (le joint périphérique)
+  add(box(1.66, 0.05, 0.03), black, 0, 2.43, -2.745, null, false);   // traverse haute
+  add(box(1.66, 0.05, 0.03), black, 0, 0.81, -2.745, null, false);   // traverse basse
+  add(box(0.05, 1.66, 0.03), black, 0.81, 1.62, -2.745, null, false);// montant droit
+  add(box(0.05, 1.66, 0.03), black, -0.81, 1.62, -2.745, null, false);// montant gauche
+  add(box(0.05, 1.58, 0.04), cabin, 0, 1.62, -2.745, null, false);   // joint central
+  // Feux arrière en tours d'angle (fixes, hors des battants)
+  for (const s of [-1, 1]) {
+    add(rbox(0.2, 0.64, 0.1, 0.02), black, s * 0.9, 1.22, -2.78);
+    add(box(0.14, 0.18, 0.05), redLens, s * 0.9, 1.42, -2.84, null, false);
+    add(box(0.14, 0.15, 0.05), amber, s * 0.9, 1.22, -2.84, null, false);
+    add(box(0.14, 0.15, 0.05), revLens, s * 0.9, 1.03, -2.84, null, false);
+    // (coins supérieurs : LED de gyro ajoutées dans la section SIGNALISATION)
+  }
+  add(box(0.54, 0.05, 0.06), black, 0, 2.46, -2.74, null, false);
+  add(box(0.46, 0.032, 0.03), redLens, 0, 2.46, -2.78, null, false);
+  // Seuil de coffre : comble l'espace entre le haut du pare-chocs et le bas
+  // des battants relevés (caché battants fermés, visible à l'ouverture)
+  add(box(1.5, 0.14, 0.14), steelDark, 0, 0.76, -2.66, null, false);
+  add(rbox(1.96, 0.3, 0.3, 0.04), black, 0, 0.56, -2.76);            // pare-chocs
+  add(box(0.8, 0.06, 0.24), steelDark, 0, 0.72, -2.9, null, false);  // marchepied
+  for (const s of [-1, 1]) add(box(0.34, 0.34, 0.03), black, s * 0.88, 0.36, -2.52, null, false);
+
+  // Un battant : panneau + vitre + hachures + poignée, monté dans un groupe
+  // dont l'origine est la CHARNIÈRE (bord extérieur). f = +1 gauche, -1 droite.
+  const makeRearDoor = (f) => {
+    const g = new THREE.Group();
+    const hingeX = f * 0.78;           // charnière au bord extérieur
+    g.position.set(hingeX, 0, -2.73);  // au ras de la face arrière
+    const cx = -f * 0.39;              // centre du panneau (vers l'axe)
+    const p = (geo, mat, x, y, z, shadow = true) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = shadow;
+      g.add(m);
+      return m;
+    };
+    // panneau : bas RELEVÉ au-dessus du pare-chocs (haut du pare-chocs ~0.71,
+    // le battant démarre à ~0.82) - il ne le traverse plus
+    p(rbox(0.74, 1.58, 0.06, 0.03), body, cx, 1.62, -0.02);          // panneau
+    p(box(0.6, 0.44, 0.04), black, cx, 1.98, -0.05, false);          // cadre de vitre
+    p(box(0.52, 0.36, 0.04), glass, cx, 1.98, -0.07, false);         // vitre
+    // bande jaune rétroréfléchissante PROPRE À CE BATTANT (elle s'ouvre avec
+    // lui - plus de bande unique qui traverse les deux vantaux)
+    p(box(0.66, 0.09, 0.02), yellow, cx, 1.5, -0.05, false);
+    p(new THREE.BoxGeometry(0.62, 0.4, 0.04), chevronMat, cx, 1.24, -0.06, false); // hachures
+    // poignée verticale COURTE, au bord LIBRE du battant (côté joint central)
+    p(rbox(0.05, 0.05, 0.14, 0.01), steel, cx - f * 0.29, 1.66, -0.08, false);
+    // charnières visibles sur le bord extérieur
+    for (const hy of [2.16, 1.04]) p(box(0.06, 0.16, 0.07), steelDark, f * 0.03, hy, 0.0, false);
+    bodyG.add(g);
+    return g;
+  };
+  const rearLeft = makeRearDoor(1);
+  const rearRight = makeRearDoor(-1);
+  // Plaque sur le battant gauche
+  rearLeft.add((() => {
+    const m = new THREE.Mesh(box(0.4, 0.13, 0.03), white);
+    m.position.set(-0.39, 0.92, -0.06);
+    return m;
+  })());
+  const door = { type: 'rear', left: rearLeft, right: rearRight, maxAngle: 1.95 };
+
+  // ===== AVANT : calandre + optiques (identiques au VTP) =====
+  add(rbox(1.34, 0.34, 0.06, 0.02), dark, 0, 1.04, 2.66, null, false);
+  for (let i = 0; i < 3; i++) add(box(1.26, 0.04, 0.04), steel, 0, 0.93 + i * 0.11, 2.69, null, false);
+  add(box(0.16, 0.16, 0.04), steel, 0, 1.05, 2.71, [0, 0, Math.PI / 4], false);
+  for (const s of [-1, 1]) {
+    add(rbox(0.44, 0.24, 0.07, 0.02), black, s * 0.7, 1.06, 2.66);
+    add(box(0.22, 0.14, 0.04), lens, s * 0.63, 1.06, 2.7, null, false);
+    add(box(0.1, 0.14, 0.04), amber, s * 0.85, 1.06, 2.7, null, false);
+  }
+  add(rbox(1.96, 0.3, 0.28, 0.04), black, 0, 0.56, 2.62);
+  add(box(0.4, 0.13, 0.03), white, 0, 0.56, 2.77, null, false);
+  for (const s of [-1, 1]) {
+    add(cylZ(0.06, 0.05, 10), lens, s * 0.5, 0.5, 2.76, null, false);
+    add(box(0.08, 0.07, 0.1), steelDark, s * 0.74, 0.46, 2.74, null, false);
+  }
+  add(box(0.9, 0.05, 0.16), dark, 0, 0.44, 2.72, null, false);
+  add(cylY(0.012, 0.42, 6), dark, 0.6, 2.78, -1.3, null, false);
+
+  // ===== SIGNALISATION : DEUX RAMPES LUMINEUSES sur le pavillon (avant +
+  // arrière), capots givrés qui flashent en alterné G/D + LEDs de calandre =====
+  const bm = makeBeaconMats();
+  const { ledMatA, ledMatB, barLensA, barLensB } = bm;
+  // rotors/mirrors/sweeps vides : pas de gyrophare rotatif sur l'ambulance -
+  // update() sait animer les seules rampes (voir la garde sur rotors).
+  const beacons = { rotors: [], lights: [], mirrors: [], sweeps: [], ...bm };
+
+  // Une rampe : pieds + socle + deux capots givrés (A gauche / B droite) +
+  // séparateur central blanc. barLensA/B partagés → les deux rampes flashent
+  // ensemble, côté gauche puis côté droit.
+  const addLightBar = (z) => {
+    add(box(0.16, 0.085, 0.26), white, -0.62, 2.652, z, null, false);      // pieds (légère surélévation)
+    add(box(0.16, 0.085, 0.26), white, 0.62, 2.652, z, null, false);
+    add(rbox(1.7, 0.05, 0.32, 0.02), white, 0, 2.695, z);                  // socle large et plat
+    add(rbox(0.76, 0.06, 0.28, 0.006), barLensA, -0.43, 2.74, z, null, false); // capot gauche (large, plat)
+    add(rbox(0.76, 0.06, 0.28, 0.006), barLensB, 0.43, 2.74, z, null, false);  // capot droit
+    add(box(0.12, 0.07, 0.3), white, 0, 2.74, z, null, false);             // séparateur central
+  };
+  addLightBar(1.0);    // rampe avant
+  addLightBar(-2.25);  // rampe arrière
+
+  // LEDs de calandre (flash alterné, mêmes matériaux que les rampes) : posées
+  // juste au-dessus des optiques, dans le bandeau de calandre
+  for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
+    add(box(0.2, 0.05, 0.03), mat, sx * 0.34, 1.16, 2.71, null, false);
+  }
+  // LEDs de gyro dans les COINS SUPÉRIEURS arrière (remplacent les anciens feux
+  // de gabarit rouges) : clignotent en alterné avec les rampes et la calandre
+  for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
+    add(box(0.16, 0.06, 0.06), black, sx * 0.92, 2.46, -2.74, null, false);
+    add(box(0.12, 0.04, 0.04), mat, sx * 0.92, 2.46, -2.79, null, false);
+  }
+  // Reflets au sol : DEUX nappes bleues par flanc (une sous chaque rampe :
+  // avant en z≈1.0, arrière en z≈-2.25) + DEUX devant la calandre. Chaque
+  // lumière porte un `_side` (0 = flash avec les capots gauches/A, 1 = droits/
+  // B) → l'update fait clignoter tout le côté ensemble.
+  const addRefl = (px, pz, tx, tz, side) => {
+    const L = new THREE.SpotLight('#3f7fff', 0, 15, 0.7, 0.85, 1.5);
+    L.position.set(px, 2.6, pz);
+    L.target.position.set(tx, -1.5, tz);
+    L._side = side;
+    bodyG.add(L, L.target);
+    beacons.lights.push(L);
+  };
+  // flanc gauche (side 0) : sous rampe avant puis arrière
+  addRefl(-0.7, 1.0, -3.4, 1.0, 0);
+  addRefl(-0.7, -2.25, -3.4, -2.25, 0);
+  // flanc droit (side 1)
+  addRefl(0.7, 1.0, 3.4, 1.0, 1);
+  addRefl(0.7, -2.25, 3.4, -2.25, 1);
+  // devant la calandre (une par côté)
+  addRefl(-0.5, 2.5, -1.1, 5.0, 0);
+  addRefl(0.5, 2.5, 1.1, 5.0, 1);
+  // Lumière de parité INERTE (garde le compte de lumières stable au swap)
+  addLightParity(bodyG, beacons);
+
+  // ===== PASSAGES DE ROUE (identiques au VTP) =====
+  const flareGeo = box(0.4, 0.09, 0.24);
+  const flareEnd = box(0.4, 0.18, 0.08);
+  const linerGeo = box(0.32, 0.3, 0.24);
+  for (const [wx, wz] of [[-V_WHEEL_X, V_WHEEL_Z], [V_WHEEL_X, V_WHEEL_Z], [-V_WHEEL_X, -V_WHEEL_Z], [V_WHEEL_X, -V_WHEEL_Z]]) {
+    const s = Math.sign(wx);
+    for (let i = 0; i <= 8; i++) {
+      const th = ((14 + i * 19) * Math.PI) / 180;
+      const seg = new THREE.Mesh(flareGeo, black);
+      seg.position.set(s * 0.98, V_WHEEL_R + 0.6 * Math.sin(th), wz + 0.6 * Math.cos(th));
+      seg.rotation.x = Math.PI / 2 - th;
+      seg.castShadow = true;
+      truck.add(seg);
+      if (i >= 1 && i <= 7) {
+        const lin = new THREE.Mesh(linerGeo, black);
+        lin.position.set(s * 0.84, V_WHEEL_R + 0.46 * Math.sin(th), wz + 0.46 * Math.cos(th));
+        lin.rotation.x = Math.PI / 2 - th;
+        truck.add(lin);
+      }
+    }
+    for (const e of [1, -1]) {
+      const end = new THREE.Mesh(flareEnd, black);
+      end.position.set(s * 0.98, V_WHEEL_R + 0.09, wz + e * 0.59);
+      truck.add(end);
+    }
+  }
+
+  // ===== ROUES (identiques au VTP) =====
+  const tireGeo = cylX(V_WHEEL_R, 0.28, 20);
+  const treadGeo = box(0.26, 0.06, 0.09);
+  const sidewallGeo = cylX(V_WHEEL_R * 0.86, 0.3, 18);
+  const rimGeo = cylX(V_WHEEL_R * 0.62, 0.32, 14);
+  const hubGeo = cylX(0.14, 0.34, 12);
+  const capGeo = cylX(0.06, 0.36, 10);
+  const boltGeo = box(0.04, 0.06, 0.06);
+  const makeWheel = () => {
+    const spin = new THREE.Group();
+    const tire = new THREE.Mesh(tireGeo, black); tire.castShadow = true; spin.add(tire);
+    spin.add(new THREE.Mesh(sidewallGeo, dark));
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2;
+      const t = new THREE.Mesh(treadGeo, dark);
+      t.position.set(0, Math.sin(a) * V_WHEEL_R, Math.cos(a) * V_WHEEL_R);
+      t.rotation.x = a;
+      spin.add(t);
+    }
+    spin.add(new THREE.Mesh(rimGeo, steelDark));
+    spin.add(new THREE.Mesh(hubGeo, steel));
+    spin.add(new THREE.Mesh(capGeo, steelDark));
+    for (const face of [0.18, -0.18]) {
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const bolt = new THREE.Mesh(boltGeo, steel);
+        bolt.position.set(face, Math.sin(a) * 0.11, Math.cos(a) * 0.11);
+        spin.add(bolt);
+      }
+    }
+    return spin;
+  };
+  const wheels = [];
+  for (const [x, z] of [[-V_WHEEL_X, V_WHEEL_Z], [V_WHEEL_X, V_WHEEL_Z], [-V_WHEEL_X, -V_WHEEL_Z], [V_WHEEL_X, -V_WHEEL_Z]]) {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, V_WHEEL_R, z);
+    const spin = makeWheel();
+    pivot.add(spin);
+    truck.add(pivot);
+    wheels.push({ pivot, spin, lx: x, lz: z });
+  }
+
+  return {
+    car: truck, wheels, beacons, cannon: null, torch: null, door,
+    lamps: { lens, redLens, revLens }, wheelR: V_WHEEL_R,
+  };
+}
+
+// Retire toutes les VRAIES lumières d'un camion IA ou fantôme réseau (gyros
+// émissifs seulement) : le compte de lumières visibles ne doit JAMAIS bouger
+// en partie - three.js recompilerait tous les shaders (gros freeze). À
+// rappeler après CHAQUE setModel : il ré-attache le projecteur de phares, et
+// chaque build en cache a ses propres tableaux de lumières.
+export function stripRealLights(t) {
+  for (const L of t.beacons.lights) {
+    if (L.target) L.target.removeFromParent();
+    L.removeFromParent();
+  }
+  t.beacons.lights.length = 0;
+  for (const s of t.beacons.sweeps) {
+    s.target.removeFromParent();
+    s.removeFromParent();
+  }
+  t.beacons.sweeps.length = 0;
+  for (const p of t.beacons.pads || []) {
+    if (p.target) p.target.removeFromParent();
+    p.removeFromParent();
+  }
+  if (t.beacons.pads) t.beacons.pads.length = 0;
+  t._spot.target.removeFromParent();
+  t._spot.removeFromParent();
+}
+
 export class Car {
   constructor(scene, model = 'ccf') {
     this.scene = scene;
@@ -1561,6 +1977,7 @@ export class Car {
     if (!b) {
       const build = model === 'pickup' ? buildPickupMesh
         : model === 'vtp' ? buildVtpMesh
+        : model === 'ambu' ? buildAmbulanceMesh
         : buildTruckMesh;
       b = build();
       this._builds[model] = b;
@@ -1575,16 +1992,23 @@ export class Car {
     this.wheelR = wheelR;
     this.torchFx = torch || null; // chalumeau de contre-feu (pick-up seulement)
     this.torchOn = false;
-    this.doorFx = door || null;   // porte coulissante (VTP seulement)
+    this.doorFx = door || null;   // porte coulissante (VTP) ou battants arrière (ambulance)
     this.doorOpen = false;
     this._doorT = 0;
-    // Mesh sorti du cache : on remet la porte coulissante en position fermée
-    // (elle a pu rester ouverte au swap précédent)
-    if (this.doorFx) this.doorFx.group.position.set(this.doorFx.baseX, 0, this.doorFx.baseZ);
+    // Mesh sorti du cache : on referme la porte (elle a pu rester ouverte au
+    // swap précédent) - coulissante remise en position, battants remis à plat
+    if (this.doorFx) {
+      if (this.doorFx.type === 'rear') {
+        this.doorFx.left.rotation.y = 0;
+        this.doorFx.right.rotation.y = 0;
+      } else {
+        this.doorFx.group.position.set(this.doorFx.baseX, 0, this.doorFx.baseZ);
+      }
+    }
     if (this.torchFx) this.torchFx.group.visible = false;
     // Projecteur avant rattaché au nouveau mesh, à la hauteur de SES phares
     if (model === 'pickup') this._spot.position.set(0, 1.1, 2.65);
-    else if (model === 'vtp') this._spot.position.set(0, 1.06, 2.62);
+    else if (model === 'vtp' || model === 'ambu') this._spot.position.set(0, 1.06, 2.62);
     else this._spot.position.set(0, 1.45, 3.4);
     car.add(this._spot, this._spot.target);
     if (oldMesh) {
@@ -1753,7 +2177,9 @@ export class Car {
     vF -= Math.sign(vF) * Math.min(Math.abs(vF), roll * dt);
 
     const steerRange = STEER_MAX / (1 + Math.abs(vF) * STEER_FALLOFF);
-    this.steer += (input.steer * steerRange - this.steer) * Math.min(1, dt * 6);
+    // Réponse de direction plus vive (le volant rejoint la consigne en ~0,1 s
+    // au lieu de ~0,17 s) : conduite plus précise, sans à-coup
+    this.steer += (input.steer * steerRange - this.steer) * Math.min(1, dt * 10);
     let yawRate = (vF / WHEELBASE) * Math.tan(this.steer);
     if (input.handbrake) yawRate *= 1.3;
     yawRate = Math.max(-YAW_MAX, Math.min(YAW_MAX, yawRate));
@@ -1882,11 +2308,14 @@ export class Car {
     // double-flash alterné gauche/droite
     if (this.beaconsOn) {
       for (const r of this.beacons.rotors) r.rotation.y -= 17 * dt;
-      // Effet de balayage : le dôme et le miroir s'embrasent à chaque tour,
-      // au passage du faisceau - même halo bloom que les LEDs
-      const sweep = Math.pow(Math.max(0, Math.sin(this.beacons.rotors[0].rotation.y)), 6);
-      this.beacons.domeMat.emissiveIntensity = 0.5 + sweep * 3.2;
-      this.beacons.rotorMat.emissiveIntensity = 3.0 + sweep * 3.5;
+      // Effet de balayage des gyros rotatifs (CCF/pick-up/VTP) : le dôme et le
+      // miroir s'embrasent au passage du faisceau. L'ambulance n'a pas de gyro
+      // (rampes seulement) → tableau rotors vide, on saute ce bloc.
+      if (this.beacons.rotors.length) {
+        const sweep = Math.pow(Math.max(0, Math.sin(this.beacons.rotors[0].rotation.y)), 6);
+        this.beacons.domeMat.emissiveIntensity = 0.5 + sweep * 3.2;
+        this.beacons.rotorMat.emissiveIntensity = 3.0 + sweep * 3.5;
+      }
       const t = this._time;
       const phase = (t * 2.1) % 1;
       // Chaque côté remplit sa demi-période : 2 flashs collés, puis l'autre
@@ -1905,9 +2334,14 @@ export class Car {
       // le nombre de lumières visibles force three.js à recompiler tous les
       // shaders (gros freeze). Éteint = intensité 0, la lumière reste comptée.
       const refBoost = NIGHT ? 1 : 0.65;
-      if (this.beacons.lights.length) {
-        this.beacons.lights[0].intensity = 24 * refBoost * (dbl(phase) ? 1.2 : 0.06);
-        this.beacons.lights[1].intensity = 24 * refBoost * (dbl((phase + 0.5) % 1) ? 1.2 : 0.06);
+      // Chaque reflet flashe avec SON côté : `_side` 0 = capots gauches (phase),
+      // 1 = droits (phase+0.5). Par défaut on alterne par index → CCF/pick-up/
+      // VTP (2 reflets) restent identiques ; l'ambulance en a 6 (2/flanc + 2 av).
+      for (let i = 0; i < this.beacons.lights.length; i++) {
+        const L = this.beacons.lights[i];
+        const side = L._side ?? (i % 2);
+        const on = side ? dbl((phase + 0.5) % 1) : dbl(phase);
+        L.intensity = 24 * refBoost * (on ? 1.2 : 0.06);
       }
       for (const s of this.beacons.sweeps) s.intensity = 30 * refBoost;
     } else {
@@ -1941,13 +2375,24 @@ export class Car {
       if (this._doorT !== want) {
         this._doorT = Math.min(1, Math.max(0, this._doorT + Math.sign(want - this._doorT) * dt * 1.4));
         const t = this._doorT;
-        const pop = Math.min(1, t * 3.5);
-        const s = Math.max(0, (t - 0.28) / 0.72);
-        const slide = s * s * (3 - 2 * s);
-        // Le déboîtement suit le côté de la porte (gauche → -x)
-        this.doorFx.group.position.x = this.doorFx.baseX
-          + Math.sign(this.doorFx.baseX) * pop * (this.doorFx.pop || 0.1);
-        this.doorFx.group.position.z = this.doorFx.baseZ - slide * 1.15;
+        if (this.doorFx.type === 'rear') {
+          // Battants arrière : ouverture douce en cloche, un peu déphasée entre
+          // les deux vantaux (le gauche prend l'avance), jusqu'à ~112°. Ils
+          // s'écartent vers l'ARRIÈRE (le vantail à +x tourne en -y, l'autre +y)
+          const e = t * t * (3 - 2 * t);
+          const e2 = Math.max(0, Math.min(1, (t - 0.12) / 0.88));
+          const eR = e2 * e2 * (3 - 2 * e2);
+          this.doorFx.left.rotation.y = -e * this.doorFx.maxAngle;
+          this.doorFx.right.rotation.y = eR * this.doorFx.maxAngle;
+        } else {
+          const pop = Math.min(1, t * 3.5);
+          const s = Math.max(0, (t - 0.28) / 0.72);
+          const slide = s * s * (3 - 2 * s);
+          // Le déboîtement suit le côté de la porte (gauche → -x)
+          this.doorFx.group.position.x = this.doorFx.baseX
+            + Math.sign(this.doorFx.baseX) * pop * (this.doorFx.pop || 0.1);
+          this.doorFx.group.position.z = this.doorFx.baseZ - slide * 1.15;
+        }
       }
     }
 

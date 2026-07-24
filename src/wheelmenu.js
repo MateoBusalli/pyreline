@@ -4,38 +4,57 @@
 
 const NS = 'http://www.w3.org/2000/svg';
 
-// Un secteur par véhicule : angle du centre du secteur (degrés, 0 = droite,
-// sens horaire écran) + silhouette side-view stylisée (boîte 40×20 centrée)
-const SECTORS = [
-  {
-    id: 'ccf', name: 'CCF', desc: 'Lance à eau', angle: -90,
+// Fiche de chaque véhicule : silhouette side-view stylisée (boîte 40×20
+// centrée). Les ANGLES sont attribués au moment de composer la roue.
+const VEHICLE_DEFS = {
+  ccf: {
+    name: 'CCF', desc: 'Lance à eau',
     icon: [
       ['path', 'M-17 8 V-2 L-14 -6 H-6 V8 Z'],       // cabine
       ['path', 'M-5 8 V-7 H17 V8 Z'],                // citerne
       ['wheel', -11, 8], ['wheel', 7, 8], ['wheel', 13, 8],
     ],
   },
-  {
-    id: 'pickup', name: 'Pick-up', desc: 'Contre-feu', angle: 30,
+  pickup: {
+    name: 'Pick-up', desc: 'Contre-feu',
     icon: [
       ['path', 'M-17 8 V-1 L-13 -6 H-4 V8 Z'],       // cabine
       ['path', 'M-3 8 V0 H17 V8 Z'],                 // benne basse
       ['wheel', -11, 8], ['wheel', 10, 8],
     ],
   },
-  {
-    id: 'vtp', name: 'VTP', desc: 'Personnel', angle: 150,
+  vtp: {
+    name: 'VTP', desc: 'Personnel',
     icon: [
       ['path', 'M-17 8 V0 L-12 -7 H14 Q17 -7 17 -4 V8 Z'], // fourgon
       ['wheel', -10, 8], ['wheel', 10, 8],
     ],
   },
-];
+  ambu: {
+    name: 'Ambulance', desc: 'Secours',
+    icon: [
+      ['path', 'M-17 8 V0 L-12 -7 H14 Q17 -7 17 -4 V8 Z'], // fourgon
+      ['path', 'M2 -5 H6 V-3 H8 V1 H6 V3 H2 V1 H0 V-3 H2 Z'], // croix de secours
+      ['wheel', -10, 8], ['wheel', 10, 8],
+    ],
+  },
+};
+
+// Répartition des secteurs (degrés, 0 = droite, sens horaire écran) :
+// CCF en haut, puis pick-up / VTP / ambulance en croix
+const ANGLES = [-90, 0, 90, 180];
+
+// Compose la liste de secteurs à partir d'une liste d'identifiants
+function sectorsForVehicles(ids) {
+  return ids.map((id, i) => ({ id, angle: ANGLES[i], ...VEHICLE_DEFS[id] }));
+}
+
+const DEFAULT_SECTORS = sectorsForVehicles(['ccf', 'pickup', 'vtp', 'ambu']);
 
 const C = 180;        // centre du SVG (viewBox 360×360)
 const R0 = 62;        // rayon intérieur (trou central)
 const R1 = 158;       // rayon extérieur
-const HALF = 56;      // demi-ouverture d'un secteur (120° - marge)
+const HALF = 42;      // demi-ouverture d'un secteur (90° - marge)
 const DEAD = 40;      // zone morte souris autour du centre (px écran)
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -51,7 +70,7 @@ function sectorPath(a0, a1) {
 }
 
 export class VehicleWheel {
-  constructor(onPick) {
+  constructor(onPick, sectors = DEFAULT_SECTORS) {
     this.onPick = onPick;
     this.open = false;
     this.hovered = null;
@@ -62,8 +81,23 @@ export class VehicleWheel {
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 360 360');
     el.appendChild(svg);
+    this._svg = svg;
 
-    for (const s of SECTORS) {
+    document.body.appendChild(el);
+    this.el = el;
+    this._move = (e) => this._onMove(e);
+    this.setSectors(sectors);
+  }
+
+  // (Re)construit la roue pour une liste de secteurs - appelé au changement
+  // de mode de jeu (chaque mode a sa propre flotte)
+  setSectors(sectors) {
+    this.sectors = sectors;
+    const svg = this._svg;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    this._groups = {};
+
+    for (const s of this.sectors) {
       const g = document.createElementNS(NS, 'g');
       g.setAttribute('class', 'vw-sector');
       const bg = document.createElementNS(NS, 'path');
@@ -116,17 +150,13 @@ export class VehicleWheel {
     hint.setAttribute('x', C); hint.setAttribute('y', C + 22);
     hint.textContent = 'relâcher TAB';
     svg.appendChild(hint);
-
-    document.body.appendChild(el);
-    this.el = el;
-    this._move = (e) => this._onMove(e);
   }
 
   // Ouvre la roue, secteur courant présélectionné
   show(current) {
     if (this.open) return;
     this.open = true;
-    this.hovered = current in this._groups ? current : SECTORS[0].id;
+    this.hovered = current in this._groups ? current : this.sectors[0].id;
     this._paint();
     this.el.classList.add('show');
     window.addEventListener('mousemove', this._move);
@@ -156,9 +186,9 @@ export class VehicleWheel {
     const dy = e.clientY - window.innerHeight / 2;
     if (Math.hypot(dx, dy) < DEAD) return; // zone morte : on garde la sélection
     const a = (Math.atan2(dy, dx) * 180) / Math.PI;
-    for (const s of SECTORS) {
+    for (const s of this.sectors) {
       const d = ((a - s.angle + 540) % 360) - 180;
-      if (Math.abs(d) <= 60) {
+      if (Math.abs(d) <= 45) {
         if (this.hovered !== s.id) {
           this.hovered = s.id;
           this._paint();
@@ -169,10 +199,10 @@ export class VehicleWheel {
   }
 
   _paint() {
-    for (const s of SECTORS) {
+    for (const s of this.sectors) {
       this._groups[s.id].classList.toggle('hot', s.id === this.hovered);
     }
-    const cur = SECTORS.find((s) => s.id === this.hovered);
+    const cur = this.sectors.find((s) => s.id === this.hovered);
     this._hubName.textContent = cur ? cur.name : '';
   }
 }

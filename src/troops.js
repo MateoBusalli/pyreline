@@ -330,6 +330,54 @@ export class TroopSquad {
     });
   }
 
+  // Tranchée TRACÉE PAR LE JOUEUR (outil coupe-feu de la vue tactique) : une
+  // ligne droite a→b, longueur bornée, dont les points sont espacés d'une
+  // cellule de feu. Remplace la tranchée auto-calculée ; l'équipe (déjà au
+  // sol) se réassigne aussitôt. La berme se dresse du côté opposé au feu.
+  setPlanLine(ax, az, bx, bz, fire) {
+    if (this.state !== 'out') return false;
+    let dx = bx - ax, dz = bz - az;
+    let len = Math.hypot(dx, dz);
+    if (len < FIRE_CELL) return false;
+    const MAXLEN = 80; // ligne limitée, comme le largage Canadair
+    if (len > MAXLEN) { const s = MAXLEN / len; dx *= s; dz *= s; len = MAXLEN; }
+    const ux = dx / len, uz = dz / len;
+    const n = Math.max(2, Math.round(len / FIRE_CELL) + 1);
+    const pts = [];
+    for (let k = 0; k < n; k++) {
+      const t = k / (n - 1);
+      pts.push({ x: ax + dx * t, z: az + dz * t, done: false });
+    }
+    // Berme : normale à la ligne, retournée si elle pointe vers le feu
+    let nx = -uz, nz = ux;
+    const mx = ax + dx / 2, mz = az + dz / 2;
+    if (fire && fire.active.size > 0) {
+      if (nx * (fire.info.cx - mx) + nz * (fire.info.cz - mz) > 0) { nx = -nx; nz = -nz; }
+    }
+    this.plan = { pts, lx: ux, lz: uz, bx: nx, bz: nz };
+    this._anchor.x = mx;
+    this._anchor.z = mz;
+    // Répartition : 4 tronçons contigus qui se CHEVAUCHENT d'un point (les
+    // ponts diagonaux de fire.dig referment les jonctions entre sapeurs)
+    this.troopers.forEach((t, i) => {
+      const lo = Math.floor((i * (n - 1)) / 4);
+      const hi = Math.floor(((i + 1) * (n - 1)) / 4);
+      const q = [];
+      for (let k = lo; k <= hi; k++) q.push(k);
+      t.digQueue = q;
+      t.qi = 0;
+      // Réassignation immédiate (sauf ceux encore dans le fourgon / en transit)
+      if (t.state !== 'aboard' && t.state !== 'board' && t.state !== 'wait' && t.state !== 'exit') {
+        t.digIdx = null;
+        t.ember = null;
+        t.work = 0;
+        t.state = 'idle';
+        t.retarget = 0;
+      }
+    });
+    return true;
+  }
+
   // Dresse un monticule de terre ALLONGÉ dans l'axe de la ligne (yaw) - les
   // tas se chevauchent pour former un cordon continu, pas des crottes éparses
   _addMound(x, z, yaw) {

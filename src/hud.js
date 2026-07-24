@@ -27,15 +27,6 @@ function ptOn(v, max, r) {
   return [CX + r * Math.sin(a), CY - r * Math.cos(a)];
 }
 
-// Relèvement caméra-relatif d'un vecteur monde : 0 = vers le haut de l'écran
-// (là où l'on regarde), positif = vers la droite. Sert au compas.
-function bearingDeg(dx, dz, camYaw) {
-  const fwdX = Math.sin(camYaw), fwdZ = Math.cos(camYaw);
-  const f = dx * fwdX + dz * fwdZ;
-  const rgt = dz * fwdX - dx * fwdZ;
-  return (Math.atan2(rgt, f) * 180) / Math.PI;
-}
-
 // Cadran analogique réaliste de poids-lourd : cerclage graphite, cadran noir
 // rétroéclairé, zone rouge, graduations blanches, aiguille orange, afficheur
 // central. Générique (compteur de vitesse ET compte-tours) - `id` unique pour
@@ -124,56 +115,6 @@ function buildGauge({ id, max, major, minor, redFrom, sub }) {
   return { svg, needle, digital };
 }
 
-// Compas : anneau, index caméra en haut, flèche de vent (bleu) au centre,
-// marqueur de feu (orange pulsé) sur l'anneau au relèvement du foyer.
-function buildCompass() {
-  const svg = svgEl('svg', { viewBox: '0 0 120 120', width: 116, height: 116, class: 'compass-svg' });
-  const defs = svgEl('defs', {}, svg);
-  const face = svgEl('radialGradient', { id: 'compFace', cx: 0.5, cy: 0.4, r: 0.75 }, defs);
-  svgEl('stop', { offset: 0, 'stop-color': '#3d2e1f' }, face);
-  svgEl('stop', { offset: 1, 'stop-color': '#1d150e' }, face);
-
-  svgEl('circle', { cx: 60, cy: 60, r: 57, fill: '#6b4f37' }, svg);
-  svgEl('circle', { cx: 60, cy: 60, r: 53.5, fill: 'url(#compFace)', stroke: '#55402c', 'stroke-width': 1 }, svg);
-  // Graduations (8 rayons, caméra-relatif)
-  for (let i = 0; i < 8; i++) {
-    const a = (i * Math.PI) / 4;
-    const r1 = i % 2 === 0 ? 43 : 47;
-    svgEl('line', {
-      x1: 60 + Math.sin(a) * r1, y1: 60 - Math.cos(a) * r1,
-      x2: 60 + Math.sin(a) * 50, y2: 60 - Math.cos(a) * 50,
-      stroke: '#8a7050', 'stroke-width': i % 2 === 0 ? 2 : 1,
-    }, svg);
-  }
-  // Index caméra : petit chevron en haut = direction du regard
-  svgEl('polygon', { points: '60,3 55,13 65,13', fill: '#f3e7cd' }, svg);
-
-  // Flèche de vent (pointe vers là où le vent POUSSE), longueur ∝ force
-  const windG = svgEl('g', { transform: 'translate(60,60)' }, svg);
-  const windRot = svgEl('g', {}, windG);
-  svgEl('line', { x1: 0, y1: 10, x2: 0, y2: -28, stroke: '#8fd0b8', 'stroke-width': 3.4, 'stroke-linecap': 'round' }, windRot);
-  svgEl('polygon', { points: '0,-40 -7.5,-25 7.5,-25', fill: '#8fd0b8' }, windRot);
-
-  // Marqueur de feu : un SECTEUR arqué qui épouse l'anneau au relèvement du
-  // foyer (masqué s'il n'y a pas de feu). fireRot tourne de l'azimut ; l'arc,
-  // centré vers le haut, glisse donc le long de l'anneau. La pulsation se fait
-  // en OPACITÉ (aucun transform sur l'élément → pas de conflit de position).
-  const fireRot = svgEl('g', { transform: 'translate(60,60)' }, svg);
-  const fireArm = svgEl('g', { class: 'fire-mark' }, fireRot);
-  const AR = 48, span = 27; // rayon sur l'anneau, demi-ouverture (degrés)
-  const a0 = ((-90 - span) * Math.PI) / 180, a1 = ((-90 + span) * Math.PI) / 180;
-  const p0x = (AR * Math.cos(a0)).toFixed(1), p0y = (AR * Math.sin(a0)).toFixed(1);
-  const p1x = (AR * Math.cos(a1)).toFixed(1), p1y = (AR * Math.sin(a1)).toFixed(1);
-  const arcD = `M ${p0x} ${p0y} A ${AR} ${AR} 0 0 1 ${p1x} ${p1y}`;
-  svgEl('path', { d: arcD, fill: 'none', stroke: '#ff6a2a', 'stroke-width': 7, 'stroke-linecap': 'round' }, fireArm);
-  svgEl('path', { d: arcD, fill: 'none', stroke: '#ffd68a', 'stroke-width': 2.6, 'stroke-linecap': 'round' }, fireArm);
-
-  // Moyeu (dessiné en dernier : cache la base de la flèche)
-  svgEl('circle', { cx: 60, cy: 60, r: 5, fill: '#2e2216', stroke: '#8a7050', 'stroke-width': 1 }, svg);
-
-  return { svg, windRot, fireRot, fireArm };
-}
-
 // Talkie-walkie (bas-gauche), en HTML : combiné PORTATIF vertical - antenne
 // coudée sur le dessus, LED d'émission, haut-parleur rond, écran phosphore qui
 // affiche les commandes de l'unité (les lignes clignotent à l'appui), et un
@@ -181,27 +122,33 @@ function buildCompass() {
 function buildRadio() {
   const root = document.createElement('div');
   root.className = 'radio';
-  // Boutons factices du clavier (3×2) : purement décoratifs
-  const pad = Array.from({ length: 6 }, () => '<span class="pad-btn"></span>').join('');
+  // Clavier : les touches d'unité gravées (décoratif mais crédible)
+  const pad = ['A', 'E', 'W', 'T', 'X', 'R']
+    .map((g) => `<span class="pad-btn"><i>${g}</i></span>`).join('');
   root.innerHTML = `
     <div class="radio-antenna"></div>
+    <div class="radio-ptt" title="Pédale d'émission"></div>
     <div class="radio-body">
       <div class="radio-top">
-        <span class="radio-speaker"></span>
         <span class="radio-led" title="Émission"></span>
+        <span class="radio-brand">FH-40 · SECOURS</span>
+        <span class="radio-knob"></span>
       </div>
       <div class="radio-screen">
-        <div class="rs-head"><span>UNITÉ</span><span class="rs-ch">CH18</span></div>
+        <div class="rs-head"><span class="rs-unit">UNITÉ</span><span class="rs-ch">CH18</span></div>
         <div class="rs-rows"></div>
-        <div class="rs-msg"></div>
+        <div class="rs-msg">réseau opérationnel</div>
+        <div class="rs-foot"><span class="rs-sig"><i></i><i></i><i></i><i></i></span><span class="rs-freq">156.850</span><span class="rs-rx"></span></div>
         <div class="rs-scan"></div>
       </div>
       <div class="radio-pad">${pad}</div>
+      <div class="radio-grille"></div>
     </div>`;
   return {
     root,
     screenRows: root.querySelector('.rs-rows'),
     screenMsg: root.querySelector('.rs-msg'),
+    unit: root.querySelector('.rs-unit'),
   };
 }
 
@@ -224,6 +171,10 @@ const ICON = {
     <rect x="6.5" y="16.2" width="10" height="1.5" rx="0.75"/></svg>`,
   bolt: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
     <path d="M13.5 2 L5.5 13.5 h4.4 L8.5 22 l8.2 -11.8 h-4.6 L14.8 2 Z"/></svg>`,
+  // Coupe-feu : pelle + berme (ligne pointillée = tranchée)
+  trench: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
+    <path d="M4 15 h2 v2 H4 Z M8 15 h2 v2 H8 Z M12 15 h2 v2 h-2 Z M16 15 h2 v2 h-2 Z"/>
+    <path d="M18.4 3.6 l2 2 -1.4 1.4 -2 -2 Z M16.6 5.4 l1.9 1.9 -6.4 6.4 -2.6 0.7 0.7 -2.6 Z"/></svg>`,
   // Gyrophare : dôme sur socle + éclats latéraux
   gyro: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
     <rect x="5" y="17" width="14" height="3" rx="1.2"/>
@@ -246,6 +197,7 @@ const TOOLS = [
   ['2', ICON.plane, 'Canadair'],
   ['3', ICON.heli, 'Hélico'],
   ['4', ICON.bolt, 'Feu'],
+  ['5', ICON.trench, 'Coupe-feu'],
 ];
 
 export class Hud {
@@ -320,15 +272,14 @@ export class Hud {
     dash.appendChild(tacWrap);
     this._tachShown = 0;
 
-    // --- Compas dédié (vent + feu) ---
+    // --- Bloc carte : la mini-carte GPS (gps.js) est insérée ici en canvas ;
+    // le HUD ne garde que les lignes texte Vent/Feu/Secours et le badge « V ».
     const comp = document.getElementById('compass');
-    const cp = buildCompass();
-    this.windRot = cp.windRot;
-    this.fireRot = cp.fireRot;
-    this.fireArm = cp.fireArm;
-    comp.appendChild(cp.svg);
     const info = document.createElement('div');
     info.id = 'compInfo';
+    // Bloc IDENTIQUE pour tous les véhicules (Vent + Feu). Le décompte de
+    // secours de l'ambulance vit dans le talkie-walkie « SECOURS » (rs-head),
+    // pas ici : le bloc GPS ne change plus de taille d'un véhicule à l'autre.
     info.innerHTML = `
       <div class="cinfo"><span class="ck wind">Vent</span><span id="windTxt">-</span></div>
       <div class="cinfo firel"><span class="ck fire">Feu</span><span id="fireTxt">calme</span></div>`;
@@ -336,6 +287,7 @@ export class Hud {
     this.windTxt = info.querySelector('#windTxt');
     this.fireTxt = info.querySelector('#fireTxt');
     this.fireLine = info.querySelector('.cinfo.firel');
+    this._rescueKey = '';
 
     // Badge « vue carte » (touche V) posé sous le compas
     this.mapKey = document.createElement('div');
@@ -352,6 +304,7 @@ export class Hud {
     radio.appendChild(rb.root);
     this.radioRows = rb.screenRows;   // lignes de commande sur l'écran
     this.radioMsg = rb.screenMsg;     // ligne de message transitoire
+    this.radioUnit = rb.unit;         // libellé d'unité (→ décompte secours de l'ambulance)
     this.radio = radio;
     this._radioT = 0;
     this._radioKeysKey = '';
@@ -397,7 +350,7 @@ export class Hud {
   // le talkie, la vue carte sur le compas, le menu sur l'engrenage.
   _rows(s) {
     if (s.commandMode) {
-      const r = [['1-4', 'choisir un outil']];
+      const r = [['1-5', 'choisir un outil']];
       if (s.tool === 1) {
         r.push(
           ['Clic D', 'sélectionner un camion (Maj : plusieurs)'],
@@ -411,8 +364,10 @@ export class Hud {
         r.push(['Clic D glissé', 'tracer le largage (2 Canadairs)']);
       } else if (s.tool === 3) {
         r.push(['Clic D glissé', "peindre la zone d'eau"]);
-      } else {
+      } else if (s.tool === 4) {
         r.push(['Clic D', 'foudre → départ de feu']);
+      } else {
+        r.push(['Clic D glissé', 'tracer la coupe-feu (VTP déployé)']);
       }
       r.push(
         ['Clic G glissé', 'déplacer la vue'],
@@ -432,15 +387,19 @@ export class Hud {
     if (s.vehicle === 'pickup') {
       r.push(['Clic D (tenir)', 'torche : contre-feu']);
     } else if (s.vehicle === 'vtp') {
-      r.push(['Clic D', s.troopsOut ? "rappeler l'équipe au sol" : 'déployer l’équipe (tranchée coupe-feu)']);
+      r.push(['Clic D', s.troopsOut ? "rappeler l'équipe au sol" : "déployer l'équipe au sol"]);
+      if (s.troopsOut) r.push(['Clic D glissé', 'tracer la coupe-feu à creuser']);
+    } else if (s.vehicle === 'ambu') {
+      r.push(['Clic D', s.rescueOut ? "rappeler l'équipe de secours" : "déployer l'équipe (brancardiers)"]);
     } else {
       r.push(['Clic D (tenir)', 'viser la lance']);
     }
-    if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp') r.push(['Clic G', 'arroser']);
+    if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp' && s.vehicle !== 'ambu') r.push(['Clic G', 'arroser']);
     // R fait « rappel » quand on tient A/E (montré sur le talkie) ; sinon il
     // remet le camion sur le chemin
     if (!(s.convoyActive && s.escortHeld)) r.push(['R', 'retour au chemin']);
-    r.push(['Tab (tenir)', 'changer de véhicule']);
+    r.push(['Tab (tenir)', s.convoyActive && s.escortHeld
+      ? 'changer le véhicule du renfort' : 'changer de véhicule']);
     r.push(['H', 'masquer les commandes']);
     return r;
   }
@@ -451,12 +410,13 @@ export class Hud {
   _unitRows(s) {
     const r = [{ k: 'C', l: s.convoyActive ? "renvoyer l'unité" : "appeler l'unité", c: ['KeyC'] }];
     if (s.convoyActive && s.escortHeld) {
+      // Compact (l'écran du talkie est à hauteur FIXE, 6 lignes max)
       r.push(
-        { k: 'clic G', l: 'y aller', c: [] },
-        { k: 'clic D', l: 'arroser', c: [] },
+        { k: 'G·D', l: 'aller · arroser', c: [] },
         { k: 'T', l: 'lance', c: ['KeyT'] },
         { k: 'X', l: 'autonome', c: ['KeyX'] },
         { k: 'R', l: 'rappel', c: ['KeyR'] },
+        { k: 'Tab', l: 'véhicule du renfort', c: ['Tab'] },
       );
     } else if (s.convoyActive) {
       r.push(
@@ -533,7 +493,7 @@ export class Hud {
 
     // Badge « vue tactique » : bascule le libellé selon l'état
     this.mapKey.classList.toggle('active', !!s.commandMode);
-    this.mapKey.querySelector('span').textContent = s.commandMode ? 'quitter la vue' : 'vue tactique';
+    W('_wMapK', this.mapKeySpan, s.commandMode ? 'quitter la vue' : 'vue tactique');
 
     // Écran du talkie : lignes de commande de l'unité (reconstruites au besoin).
     // On ne les régénère que si le contenu change, pour ne pas casser un
@@ -547,29 +507,26 @@ export class Hud {
         .join('');
     }
 
-    // Compas : flèche de vent (force → longueur), marqueur de feu sur l'anneau
-    const wb = bearingDeg(s.windX, s.windZ, s.camYaw);
-    const wsc = (0.72 + Math.min(1, s.windSpeed) * 0.5).toFixed(2);
-    this.windRot.setAttribute('transform', `rotate(${wb.toFixed(1)}) scale(${wsc})`);
-    this.windTxt.textContent = WIND_LABELS[s.windSpeed < 0.45 ? 0 : s.windSpeed < 0.7 ? 1 : 2];
+    // Lignes texte sous la mini-carte GPS (le vent et le feu sont dessinés sur
+    // la carte elle-même par gps.js ; ici on ne tient plus que les libellés).
+    W('_wWiT', this.windTxt, WIND_LABELS[s.windSpeed < 0.45 ? 0 : s.windSpeed < 0.7 ? 1 : 2]);
     if (s.fireBurning > 0) {
-      // Lissage sur le VECTEUR (pas l'angle : pas de saut à ±180°). Au tout
-      // premier foyer on colle direct, sinon la flèche balaierait depuis son
-      // ancienne orientation.
-      if (!this._wasBurning) { this._fdx = s.fireDx; this._fdz = s.fireDz; }
-      const k = Math.min(1, dt * 4);
-      this._fdx += (s.fireDx - this._fdx) * k;
-      this._fdz += (s.fireDz - this._fdz) * k;
-      this.fireArm.style.display = '';
-      this.fireRot.setAttribute('transform', `translate(60,60) rotate(${bearingDeg(this._fdx, this._fdz, s.camYaw).toFixed(1)})`);
-      this.fireTxt.textContent = `${Math.round(s.fireDist)} m`;
+      W('_wFiT', this.fireTxt, `${Math.round(s.fireDist)} m`);
       this.fireLine.classList.add('on');
     } else {
-      this.fireArm.style.display = 'none';
-      this.fireTxt.textContent = 'calme';
+      W('_wFiT', this.fireTxt, 'calme');
       this.fireLine.classList.remove('on');
     }
-    this._wasBurning = s.fireBurning > 0;
+
+    // Décompte SECOURS : au volant de l'ambulance il s'affiche dans l'en-tête
+    // du talkie-walkie (branded « SECOURS »), sinon l'en-tête montre « UNITÉ ».
+    // Le bloc GPS reste ainsi identique pour tous les véhicules.
+    const rk = s.vehicle === 'ambu' ? `${s.aboard}/${s.capacity}·${s.saved}` : '';
+    if (rk !== this._rescueKey) {
+      this._rescueKey = rk;
+      this.radioUnit.textContent = rk ? `${s.aboard}/${s.capacity} À BORD · ${s.saved}` : 'UNITÉ';
+      this.radioUnit.classList.toggle('full', !!rk && s.aboard >= s.capacity);
+    }
 
     // Commandes contextuelles : reconstruites uniquement quand ça change
     if (!this.controlsVisible) return;

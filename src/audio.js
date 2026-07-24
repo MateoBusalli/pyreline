@@ -721,10 +721,27 @@ export class AudioSystem {
 
     const wail = s.car.sirenOn && s.car.beaconsOn;
     const srcs = [null, null, null, null];
-    if (wail) srcs[0] = { x: s.car.pos.x, y: s.car.pos.y, z: s.car.pos.z, lvl: 0.1, ref: 30 };
+    // Timbre PAR VÉHICULE. Standard français (arrêté d'oct. 1987) : pompiers
+    // 435/488 Hz, cadence lente (1,05 s/ton) ; SAMU 435/651 Hz (intervalle de
+    // quinte), cadence DOUBLE (0,53 s/ton). Toute ambulance - le camion du
+    // joueur COMME une escorte de l'unité - joue donc le deux-tons SAMU.
+    const tone = (m) => (m === 'ambu'
+      ? { hiF: 651, per: 0.53 }
+      : { hiF: 488, per: 1.05 });
+    if (wail) {
+      srcs[0] = {
+        x: s.car.pos.x, y: s.car.pos.y, z: s.car.pos.z, lvl: 0.1, ref: 30,
+        ...tone(s.car.model),
+      };
+    }
     if (wail && s.convoy.active) {
       s.convoy.trucks.forEach((t2, i) => {
-        if (i < 2) srcs[1 + i] = { x: t2.pos.x, y: t2.pos.y, z: t2.pos.z, lvl: 0.07, ref: 28 };
+        if (i < 2) {
+          srcs[1 + i] = {
+            x: t2.pos.x, y: t2.pos.y, z: t2.pos.z, lvl: 0.07, ref: 28,
+            ...tone(t2.model),
+          };
+        }
       });
     }
     if (this._brigSirenT > 0) {
@@ -758,15 +775,16 @@ export class AudioSystem {
         sir.o.frequency.cancelScheduledValues(now);
         sir.toneG.gain.cancelScheduledValues(now);
       }
+      const hiF = src.hiF || 488; // aigu : 488 pompiers, 651 SAMU (ambulance)
+      const per = src.per || 1.05; // durée d'un ton : 1,05 s pompiers, 0,53 s SAMU
       while (sir.nextT < now + 0.3) {
-        // Standard pompiers : 488 Hz (« pin ») puis 435 Hz (« pon »), 1,05 s
-        // chacun (~28,5 cycles/min, dans la fourchette réglementaire 25-30)
-        sir.o.frequency.setValueAtTime((sir.hi ? 488 : 435) * sir.det, sir.nextT);
+        // Ton aigu (« pin ») puis grave (« pon » 435 Hz)
+        sir.o.frequency.setValueAtTime((sir.hi ? hiF : 435) * sir.det, sir.nextT);
         // « pin » plein, « pon » légèrement en retrait ; 8 ms d'amorti : assez
         // court pour rester net, assez long pour ne pas claquer
         sir.toneG.gain.setTargetAtTime(sir.hi ? 1 : 0.78, sir.nextT, 0.008);
         sir.hi = !sir.hi;
-        sir.nextT += 1.05;
+        sir.nextT += per;
       }
       this._set(sir.g, sir.p, src.lvl * sp.g, sp.pan, 0.08);
     }

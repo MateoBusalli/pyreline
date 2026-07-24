@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { Car } from './car.js';
+import { Car, stripRealLights } from './car.js';
 import { jetElevation } from './water.js';
 import { roadCenterX } from './terrain.js';
-import { firefightStep, avoidObstacles, seekInput, unstick } from './ai.js';
+import { firefightStep, aiTorchStep, aiTrenchStep, avoidObstacles, seekInput, unstick } from './ai.js';
 
 // Renfort global (touche B) : d'autres camions de pompiers, entièrement
 // autonomes - chacun choisit une cellule du front (réservation via cell.claim,
@@ -12,14 +12,17 @@ import { firefightStep, avoidObstacles, seekInput, unstick } from './ai.js';
 // colonne, et se déploient en roulant ; sinon ils apparaissent en périmètre.
 // Lances à débit réduit et gyros sans PointLights : ça reste léger.
 
-export const BRIGADE_MAX = 15;
+export const BRIGADE_MAX = 9;
 
 export class Brigade {
   constructor(scene) {
     this.scene = scene;
     this.trucks = [];       // pool (réutilisé) - seuls les n premiers servent
     this.n = 0;             // effectif actif
-    this.desiredCount = 6;  // réglé par le menu Paramètres
+    // Composition (onglet Brigade) : liste ordonnée de modèles - l'ordre de
+    // la liste est l'ordre de la colonne
+    this.compList = ['ccf', 'ccf', 'ccf', 'ccf', 'ccf', 'ccf'];
+    this.desiredCount = 6;  // total de la composition
     this.defaultLights = false; // phares par défaut (posé par l'ambiance)
     this.active = false;
     this._base = new THREE.Vector3();
@@ -27,30 +30,38 @@ export class Brigade {
     this._dir = new THREE.Vector3();
   }
 
+  // Composition du renfort (onglet Brigade) : CCF à la lance, VLHR au
+  // contre-feu, VTP à la sécurisation des braises. Liste ordonnée, filtrée
+  // et plafonnée à BRIGADE_MAX - jamais vide.
+  setComposition(list) {
+    const clean = (Array.isArray(list) ? list : [])
+      .filter((m) => m === 'ccf' || m === 'pickup' || m === 'vtp')
+      .slice(0, BRIGADE_MAX);
+    if (clean.length === 0) clean.push('ccf');
+    this.compList = clean;
+    this.desiredCount = clean.length;
+  }
+
+  // Pose le bon modèle sur un camion du pool et re-strip ses lumières :
+  // setModel ré-attache le projecteur et chaque build a ses propres tableaux
+  _applyModel(t, model) {
+    if (t.model !== model) t.setModel(model);
+    if (t._stripModel !== t.model) {
+      stripRealLights(t);
+      t._stripModel = t.model;
+    }
+    t.lightsOn = this.defaultLights;
+    // Le VLHR (contre-feu) et le VTP (tranchée) font un travail de LIGNE : plus
+    // lents et posés que le CCF qui, lui, fonce prendre position sur le front.
+    t.topSpeedMul = (model === 'pickup' || model === 'vtp') ? 0.92 : 1.12;
+  }
+
   _makeTruck() {
     const t = new Car(this.scene);
     t.topSpeedMul = 1.12;
     t.ghost = true; // traverse les obstacles (anti-blocage IA)
     // Pas de PointLights sur la brigade : les gyros restent émissifs
-    for (const L of t.beacons.lights) {
-      if (L.target) L.target.removeFromParent(); // flashs de calandre = spots
-      L.removeFromParent();
-    }
-    t.beacons.lights.length = 0;
-    for (const s of t.beacons.sweeps) {
-      s.target.removeFromParent();
-      s.removeFromParent();
-    }
-    t.beacons.sweeps.length = 0;
-    // Idem pour les lumières de parité (inertes, servent au joueur seulement)
-    for (const p of t.beacons.pads || []) {
-      if (p.target) p.target.removeFromParent();
-      p.removeFromParent();
-    }
-    if (t.beacons.pads) t.beacons.pads.length = 0;
-    // Et le projecteur de phares : jamais utilisé par la brigade
-    t._spot.target.removeFromParent();
-    t._spot.removeFromParent();
+    this._applyModel(t, 'ccf');
     t.aiWater = new THREE.Vector3();
     t.aiHasWater = false;
     t.aiLance = false;
@@ -72,6 +83,11 @@ export class Brigade {
     this.n = Math.min(BRIGADE_MAX, Math.max(1, this.desiredCount));
     while (this.trucks.length < this.n) this._makeTruck();
     this.active = !this.active;
+    if (this.active) {
+      // Composition → modèle par slot, dans l'ordre choisi dans l'onglet
+      // Brigade : le 1er emplacement ouvre la colonne, le dernier la ferme
+      for (let i = 0; i < this.n; i++) this._applyModel(this.trucks[i], this.compList[i] || 'ccf');
+    }
     this.trucks.forEach((t, i) => {
       t.mesh.visible = this.active && i < this.n;
     });
@@ -82,6 +98,9 @@ export class Brigade {
         this._release(t);
         t.aiMode = 'auto';
         t._fireLatch = false;
+        t.setTorch(false);   // le VLHR remballe son chalumeau
+        t._torchAI = null;   // et repartira d'un plan neuf au prochain appel
+        t._snuffAI = null;
       }
     }
   }
@@ -101,6 +120,10 @@ export class Brigade {
   }
 
   orderWater(t, p) {
+    if (!t.cannon) { // VLHR/VTP : pas de lance - l'ordre devient un déplacement
+      this.orderGoto(t, p);
+      return;
+    }
     this._release(t);
     t.aiMode = 'water';
     t.aiWater.copy(p);
@@ -196,8 +219,17 @@ export class Brigade {
       } else if (t.aiMode === 'water') {
         // Ordre d'arrosage : stationner et tenir le jet sur la cible
         input = { throttle: t.speed > 0.6 ? -0.5 : 0, steer: 0, handbrake: false };
+      } else if (t.model === 'pickup') {
+        // VLHR : lignes de contre-feu en avant du front (voir aiTorchStep)
+        input = aiTorchStep(t, fire, dt)
+          || { throttle: t.speed > 0.5 ? -0.5 : 0, steer: 0, handbrake: false };
+      } else if (t.model === 'vtp') {
+        // VTP : creuse une tranchée coupe-feu en avant du front, et sécurise
+        // les braises quand il n'y a plus de ligne à couper (voir aiTrenchStep)
+        input = aiTrenchStep(t, fire, dt)
+          || { throttle: t.speed > 0.5 ? -0.5 : 0, steer: 0, handbrake: false };
       } else {
-        // Autonome : tout le front est à eux, chacun dans son secteur ;
+        // CCF autonome : tout le front est à eux, chacun dans son secteur ;
         // sans feu, ils restent postés
         input = firefightStep(t, fire, null, Infinity, t.aiSector)
           || { throttle: t.speed > 0.5 ? -0.5 : 0, steer: 0, handbrake: false };
@@ -207,8 +239,9 @@ export class Brigade {
       t.update(dt, input, terrain);
 
       // Lance : visée balistique, tir une fois pointée (puis maintenu - le jet
-      // ne s'interrompt pas pendant les balayages entre deux cellules)
-      if (t.aiHasWater) {
+      // ne s'interrompt pas pendant les balayages entre deux cellules).
+      // Garde t.cannon : le VLHR et le VTP de la composition n'en ont pas.
+      if (t.aiHasWater && t.cannon) {
         t.cannon.base.getWorldPosition(this._base);
         const R = Math.hypot(t.aiWater.x - this._base.x, t.aiWater.z - this._base.z);
         t.updateCannon(dt, t.aiWater, jetElevation(R, t.aiWater.y - this._base.y));

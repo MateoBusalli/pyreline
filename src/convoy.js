@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Car } from './car.js';
-import { wrapAngle, seekInput, avoidObstacles, firefightStep, unstick } from './ai.js';
+import { wrapAngle, seekInput, avoidObstacles, firefightStep, aiTorchStep, aiTrenchStep, unstick } from './ai.js';
 
 // Convoi de renfort : deux camions identiques au joueur. Par défaut ils
 // suivent un RAIL invisible (la trajectoire réellement parcourue par le
@@ -68,14 +68,17 @@ export class Convoy {
     this.trucks = [];         // renforts actifs (sous-ensemble du pool)
     this.active = false;
     this.desiredCount = 2;    // l'unité du joueur est FIXE : lui + 2 renforts
+    // Modèle de CHAQUE escorte (roue Tab en tenant A/E/W, persisté convoyComp).
+    // ccf = lance · pickup = contre-feu · vtp = tranchée · ambu = suit sans agir
+    this.models = ['ccf', 'ccf'];
     this.trail = new Trail();
     this.fire = null; // branché par main.js : nécessaire au mode autonome (X)
     this._target = { x: 0, z: 0 };
     this._look = { x: 0, z: 0 };
   }
 
-  _makeTruck() {
-    const t = new Car(this.scene);
+  _makeTruck(model = 'ccf') {
+    const t = new Car(this.scene, model);
     t.topSpeedMul = 1.12;
     t.spotEnabled = true; // les escortes du joueur ont de vrais phares la nuit
     t.ghost = true; // traverse les obstacles (les évite via avoidObstacles, sans jamais se coincer)
@@ -89,6 +92,48 @@ export class Convoy {
     return t;
   }
 
+  // Composition des escortes (2 modèles). Appliquée à chaud si le convoi est
+  // déployé. Persistée par main.js (settings.convoyComp).
+  setComposition(list) {
+    const valid = ['ccf', 'pickup', 'vtp', 'ambu'];
+    for (let i = 0; i < this.desiredCount; i++) {
+      const m = list && valid.includes(list[i]) ? list[i] : 'ccf';
+      this.models[i] = m;
+      if (this.trucks[i] && this.trucks[i].model !== m) {
+        this.trucks[i].setModel(m);
+        this._resetAI(this.trucks[i]);
+      }
+    }
+  }
+
+  // Change le modèle d'UNE escorte (idx) ou des DEUX ('all'), avec la même
+  // transformation animée que la roue du joueur. Renvoie la liste des modèles.
+  setTruckModel(idx, model) {
+    const idxs = idx === 'all' ? this.trucks.map((_, i) => i) : [idx];
+    for (const i of idxs) {
+      if (i < 0 || i >= this.desiredCount) continue;
+      this.models[i] = model;
+      const t = this.trucks[i];
+      if (t) {
+        if (this.active) t.swapTo(model); // pouf + rebond en jeu
+        else t.setModel(model);
+        this._resetAI(t);
+      }
+    }
+    return this.models.slice();
+  }
+
+  // Un changement de modèle repart d'une IA propre (torche/tranchée neuves)
+  _resetAI(t) {
+    t.aiHasWater = false;
+    t.aiLance = false;
+    t._fireLatch = false;
+    t.setTorch(false);
+    t._torchAI = null;
+    t._trenchAI = null;
+    t.fireTarget = null;
+  }
+
   // Appelle/renvoie les renforts (touche C). Le nombre suit desiredCount.
   // Camions inactifs MASQUÉS : leurs lumières sortent du compte du renderer,
   // qui garde ainsi un shader léger quand l'unité n'est pas là (12 lumières
@@ -97,9 +142,16 @@ export class Convoy {
   // configurations sont précompilés au chargement.
   toggle(leader) {
     const n = Math.max(1, this.desiredCount);
-    while (this.pool.length < n) this._makeTruck();
+    while (this.pool.length < n) this._makeTruck(this.models[this.pool.length] || 'ccf');
     this.trucks = this.pool.slice(0, n);
     this.active = !this.active;
+    // Composition choisie (roue Tab en tenant A/E/W) appliquée à l'appel
+    if (this.active) {
+      this.trucks.forEach((t, i) => {
+        const m = this.models[i] || 'ccf';
+        if (t.model !== m) { t.setModel(m); this._resetAI(t); }
+      });
+    }
     for (const t of this.pool) {
       const on = this.active && this.trucks.includes(t);
       t.mesh.visible = on;
@@ -192,9 +244,14 @@ export class Convoy {
       const t = this.trucks[i];
       let input = null;
       // Mode autonome : intervient sur le feu dans un rayon de 70 m autour du
-      // joueur (il reste proche), sinon retombe dans le suivi normal
+      // joueur (il reste proche), sinon retombe dans le suivi normal. Le métier
+      // dépend du MODÈLE de l'escorte, comme pour la brigade : CCF à la lance,
+      // VLHR au contre-feu, VTP à la tranchée. (L'ambulance n'a aucun rôle de
+      // lutte : elle se contente de suivre.)
       if (t.aiAuto && this.fire) {
-        input = firefightStep(t, this.fire, leader.pos, 70);
+        if (t.model === 'pickup') input = aiTorchStep(t, this.fire, dt);
+        else if (t.model === 'vtp') input = aiTrenchStep(t, this.fire, dt);
+        else if (t.cannon) input = firefightStep(t, this.fire, leader.pos, 70);
       }
       if (input) {
         // rien : la mise en station est déjà pilotée par le cerveau pompier
@@ -224,31 +281,34 @@ export class Convoy {
         if (Math.abs(input.steer) > 0.55 && t.speed > 11) {
           input.throttle = Math.min(input.throttle, 0.3);
         }
-        // Anti-carambolage vs le leader et les autres renforts en convoi
-        for (let j = -1; j < this.trucks.length; j++) {
-          const o = j < 0 ? leader : this.trucks[j];
-          if (!o || o === t) continue;
-          if (o !== leader && o.aiMode === 'goto') continue; // il nous traverse, tant pis
-          const dxo = o.pos.x - t.pos.x;
-          const dzo = o.pos.z - t.pos.z;
-          const d = Math.hypot(dxo, dzo);
-          if (d < 8) {
-            const aheadO = dxo * Math.sin(t.heading) + dzo * Math.cos(t.heading);
-            if (d < 6.2) {
-              // Au contact : on s'écarte activement (recule si l'autre est
-              // devant, avance sinon) au lieu de rester figé pare-choc contre
-              // pare-choc
-              input.throttle = aheadO > 0 ? -0.55 : 0.55;
-              input.steer *= 0.3;
-            } else {
-              input.throttle = t.speed > 0.5 ? -1 : Math.min(input.throttle, 0);
-            }
-            break;
+        // Tenue d'écart avec le véhicule DEVANT (leader pour le 1er, renfort
+        // i-1 sinon) : on se contente de LEVER LE PIED puis de freiner en
+        // douceur - JAMAIS de marche arrière. C'est la marche arrière + unstick
+        // qui faisaient « paniquer » les camions (recul brutal / blocage). La
+        // séparation positionnelle plus bas règle les chevauchements résiduels.
+        const ahead = i === 0 ? leader : this.trucks[i - 1];
+        if (ahead && !(ahead.aiMode === 'goto')) {
+          const d = Math.hypot(ahead.pos.x - t.pos.x, ahead.pos.z - t.pos.z);
+          const keep = GAP * 0.72; // distance mini de confort derrière le devant
+          if (d < keep) {
+            const k = Math.min(1, (keep - d) / (GAP * 0.5)); // 0 → 1 quand on se colle
+            // On LÈVE LE PIED (plafond de gaz qui tombe à 0 au contact) mais on
+            // ne force JAMAIS de throttle négatif : passer négatif à basse
+            // vitesse déclenche la marche arrière dans car.update - c'est CE
+            // recul qui donnait l'air de « paniquer ». Le freinage d'approche
+            // reste géré par seekInput (station sur le rail), et la séparation
+            // positionnelle plus bas écarte les chevauchements résiduels.
+            const cap = 0.25 * (1 - k);
+            if (input.throttle > cap) input.throttle = cap;
+            input.steer *= 0.6; // on ne braque pas dans le pare-choc de devant
           }
         }
       }
       avoidObstacles(t, terrain, input); // contourne les arbres au lieu de taper
-      unstick(t, input, dt);             // dégagement si coincé (arbre / autre camion)
+      // Renforts = camions « ghost » : ils traversent les obstacles, donc ne
+      // se coincent jamais → PAS de manœuvre de dégagement (unstick), qui les
+      // faisait reculer sans raison au moindre contact.
+      if (!t.ghost) unstick(t, input, dt);
       t.update(dt, input, terrain);
     }
 
@@ -265,10 +325,15 @@ export class Convoy {
         const dx = t.pos.x - o.pos.x;
         const dz = t.pos.z - o.pos.z;
         const d = Math.hypot(dx, dz);
-        if (d < MIN_SEP && d > 1e-3) {
+        if (d < MIN_SEP) {
+          // Direction d'écartement ; si les deux sont quasi confondus (cas
+          // dégénéré), on écarte latéralement pour ne pas rester collés
+          let nx, nz;
+          if (d > 1e-3) { nx = dx / d; nz = dz / d; }
+          else { nx = Math.cos(t.heading); nz = -Math.sin(t.heading); }
           const push = (MIN_SEP - d) * Math.min(1, dt * 4);
-          t.pos.x += (dx / d) * push;
-          t.pos.z += (dz / d) * push;
+          t.pos.x += nx * push;
+          t.pos.z += nz * push;
           t.mesh.position.x = t.pos.x;
           t.mesh.position.z = t.pos.z;
         }

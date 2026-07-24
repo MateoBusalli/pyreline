@@ -16,7 +16,7 @@
 // cosmétique, l'effet autoritaire passant par les 'dz' de leur propriétaire.
 
 import * as THREE from 'three';
-import { Car } from './car.js';
+import { Car, stripRealLights } from './car.js';
 import { wrapAngle } from './ai.js';
 import { jetElevation } from './water.js';
 import { CanadairGhost } from './canadair.js';
@@ -93,20 +93,14 @@ function randomCode() {
   return c;
 }
 
-// Les camions distants roulent sans PointLights/SpotLights (même règle que la
-// brigade) : le compte de lumières visibles ne change jamais → aucune
-// recompilation de shaders en pleine partie. setModel ré-attache le
-// projecteur de phares : on re-strip à chaque changement de modèle.
-function stripLights(t) {
-  for (const L of t.beacons.lights) { if (L.target) L.target.removeFromParent(); L.removeFromParent(); }
-  t.beacons.lights.length = 0;
-  for (const s of t.beacons.sweeps) { s.target.removeFromParent(); s.removeFromParent(); }
-  t.beacons.sweeps.length = 0;
-  for (const p of t.beacons.pads || []) { if (p.target) p.target.removeFromParent(); p.removeFromParent(); }
-  if (t.beacons.pads) t.beacons.pads.length = 0;
-  t._spot.target.removeFromParent();
-  t._spot.removeFromParent();
-}
+// Les camions distants roulent sans PointLights/SpotLights (stripRealLights,
+// même règle que la brigade) : le compte de lumières visibles ne change
+// jamais → aucune recompilation de shaders en pleine partie.
+
+// Codes de modèle des unités auxiliaires (bits 4-6 des flags, voir _sendAux)
+const MODEL_CODES = ['ccf', 'pickup', 'vtp', 'ambu'];
+const modelCode = (m) => Math.max(0, MODEL_CODES.indexOf(m));
+const codeModel = (c) => MODEL_CODES[c] || 'ccf';
 
 const AIM = new THREE.Vector3();       // visée de lance d'un équipier
 const BASE = new THREE.Vector3();
@@ -430,7 +424,7 @@ export class Multiplayer {
       // Changement de véhicule : même animation squash/rebond que la roue Tab
       if (p.m && p.m !== car.model && !car._swap) car.swapTo(p.m);
       if (car._netModel !== car.model) {
-        stripLights(car);
+        stripRealLights(car);
         car._netModel = car.model;
       }
 
@@ -492,14 +486,18 @@ export class Multiplayer {
         const car = g.car;
         car.mesh.visible = visible;
         if (!visible) continue;
+        // Modèle piloté par les bits 4-6 (voir MODEL_CODES)
+        const model = codeModel((g.fl >> 4) & 7);
+        if (car.model !== model && !car._swap) car.setModel(model);
         if (car._netModel !== car.model) {
-          stripLights(car);
+          stripRealLights(car);
           car._netModel = car.model;
         }
         sampleBuf(g.buf, rtAux, POSE);
         car.netDrive(dt, POSE.x, POSE.z, POSE.h, POSE.v, 0);
         car.setBeacons(!!(g.fl & 1));
         car.lightsOn = !!(g.fl & 2);
+        car.setTorch(!!(g.fl & 8));
         if ((g.fl & 4) && g.aim && car.cannon) {
           car.cannon.base.getWorldPosition(BASE);
           const R = Math.hypot(g.aim.x - BASE.x, g.aim.z - BASE.z);
@@ -567,7 +565,10 @@ export class Multiplayer {
     const truck = (id, t, aim, firing) => {
       const vF = t.vel.x * Math.sin(t.heading) + t.vel.y * Math.cos(t.heading);
       const fire = firing && aim ? 4 : 0;
-      const fl = (t.beaconsOn ? 1 : 0) | (t.lightsOn ? 2 : 0) | fire;
+      // Bits : gyros | phares<<1 | tir<<2 | torche<<3 | modèle<<4 (3 bits,
+      // voir MODEL_CODES) - le fantôme distant suit le modèle piloté
+      const fl = (t.beaconsOn ? 1 : 0) | (t.lightsOn ? 2 : 0) | fire
+        | (t.torchOn ? 8 : 0) | (modelCode(t.model) << 4);
       const e = [id, +t.pos.x.toFixed(1), +t.pos.z.toFixed(1), +t.heading.toFixed(2), +vF.toFixed(1), fl];
       if (fire) e.push(+aim.x.toFixed(1), +aim.y.toFixed(1), +aim.z.toFixed(1));
       u.push(e);
@@ -618,8 +619,9 @@ export class Multiplayer {
         } else if (kind === 'h') {
           g = { kind, obj: this._heliPool.pop() || new HeliGhost(this.scene), buf: [] };
         } else {
-          const car = this._pool.pop() || new Car(this.scene);
-          if (car.model !== 'ccf') car.setModel('ccf'); // les unités IA sont des CCF
+          const model = codeModel(((e[5] || 0) >> 4) & 7);
+          const car = this._pool.pop() || new Car(this.scene, model);
+          if (car.model !== model) car.setModel(model);
           car._netModel = null;
           car.ghost = true;
           car.mesh.visible = true;

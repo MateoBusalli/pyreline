@@ -250,6 +250,539 @@ function roadRelief(off, z) {
   return r;
 }
 
+// ============================== VILLAGES ====================================
+// Bourgs procéduraux : le monde est découpé en cellules de 900 m le long de
+// la route, chacune tire à pile ou face son village (jamais en montagne,
+// jamais les pieds dans l'eau). Un bourg = un plateau nivelé + un RÉSEAU de
+// rues en BOUCLE (anneau irrégulier + rue traversante, aucune rue ne meurt en
+// cul-de-sac) + une place centrale. Le cœur ancien aligne des maisons
+// MITOYENNES sur la rue ; la périphérie éparpille des villas détachées sur
+// leur parcelle clôturée. Le tout est relié à la piste par une route d'accès
+// GOUDRONNÉE qui carve son corridor dans le relief. Tout est déterministe :
+// n'importe quel chunk, sur n'importe quel client, retrouve le même bourg.
+
+export const AROAD_HALF = 2.6;           // demi-largeur du bitume de la route d'accès
+const SROAD_HALF = 2.4;                  // demi-largeur des rues du bourg
+const DEV_SPAWN_VILLAGE = true;          // DEV : force un bourg juste devant le spawn
+
+export const VCELL = 900;
+const INV_VCELL = 1 / VCELL;
+
+// Villages dont le CENTRE est à moins de `r` du point (x, z) - sert au gameplay
+// de secours (villages menacés par un feu proche). Balaye les cellules de z
+// couvertes par le rayon (les villages sont indexés par cellule de z).
+export function villagesNear(x, z, r) {
+  const out = [];
+  const c0 = Math.floor((z - r) * INV_VCELL);
+  const c1 = Math.floor((z + r) * INV_VCELL);
+  for (let c = c0; c <= c1; c++) {
+    const v = villageForCell(c);
+    if (v && Math.hypot(v.vx - x, v.vz - z) < r) out.push(v);
+  }
+  return out;
+}
+
+// Distance d'un point au segment [a → a + u·len]
+function ptSegDist(ax, az, ux, uz, len, x, z) {
+  let t = (x - ax) * ux + (z - az) * uz;
+  t = t < 0 ? 0 : t > len ? len : t;
+  const dx = x - (ax + ux * t), dz = z - (az + uz * t);
+  return Math.sqrt(dx * dx + dz * dz);
+}
+
+const villageMemo = new Map();
+export function villageForCell(ci) {
+  let v = villageMemo.get(ci);
+  if (v !== undefined) return v;
+  const rng = mulberry32((Math.imul(ci, 668265263) ^ 0x9e3779b9) >>> 0);
+  v = null;
+  const forced = DEV_SPAWN_VILLAGE && ci === 0;
+  if (forced || rng() < 0.42) {
+    // Plusieurs emplacements candidats : le premier qui passe les vetos gagne
+    for (let a = 0; a < (forced ? 8 : 3) && !v; a++) {
+      v = buildVillage(ci, rng, forced && a === 0);
+    }
+  }
+  villageMemo.set(ci, v);
+  return v;
+}
+
+function buildVillage(ci, rng, nearSpawn) {
+  const vz = nearSpawn ? 170 + rng() * 60 : (ci + 0.12 + rng() * 0.76) * VCELL;
+  const nDense = 26 + Math.floor(rng() * 16); // maisons mitoyennes du cœur ancien
+  const nVilla = 7 + Math.floor(rng() * 7);   // villas de la périphérie
+  const vRad = 44 + (nDense + nVilla) * 0.6;  // rayon du plateau bâti (compact)
+  const side = rng() < 0.5 ? -1 : 1;
+  const L = vRad + 45 + rng() * 120;         // recul par rapport à la piste
+  const jx = roadCenterX(vz);
+  const vx = jx + side * L;
+  // Vetos : les bourgs vivent en plaine et dans les contreforts
+  if (mountainness(vx, vz) > 0.22 || mountainness(jx, vz) > 0.3) return null;
+  const tc = terrainCoarse(vx, vz);
+  if (tc < WATER_LEVEL + 2.5) return null;
+  const e0 = roadElev(vz);
+  const elev = Math.max(tc, WATER_LEVEL + 2) + 0.2;
+  if (Math.abs(elev - e0) / L > 0.085) return null; // rampe d'accès intenable
+  const bendA = (rng() - 0.5) * 12;
+  const midBump = Math.max(-2, Math.min(5,
+    terrainCoarse((jx + vx) / 2, vz) - (e0 + elev) / 2)) * 0.5;
+
+  // --- Réseau de rues ORGANIQUE : une rue principale qui serpente à travers
+  // le bourg, une rue en BOUCLE qui s'en détache et la rejoint (îlot bâti) et
+  // une ou deux venelles qui s'éloignent puis s'effacent en chemin. Chaque
+  // embranchement part TANGENT à sa rue mère : les raccords sont fluides par
+  // construction, et le champ de distance arrondit les congés partout.
+  const A = { x: vx - side * vRad * 0.85, z: vz + (rng() - 0.5) * 10 }; // entrée
+  const E = { x: vx + side * vRad * (0.78 + rng() * 0.15),
+              z: vz + (rng() - 0.5) * vRad * 0.5 };                    // sortie en chemin
+  const CM = { x: vx + (rng() - 0.5) * 10, z: vz + (rng() - 0.5) * vRad * 0.6 };
+  const sampleQuad = (P0, C, P1, step) => {
+    const pts = [];
+    const n = Math.max(8, Math.round(Math.hypot(P1.x - P0.x, P1.z - P0.z) * 1.15 / step));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, u = 1 - t;
+      pts.push({ x: u * u * P0.x + 2 * u * t * C.x + t * t * P1.x,
+                 z: u * u * P0.z + 2 * u * t * C.z + t * t * P1.z });
+    }
+    return pts;
+  };
+  const sampleCubic = (P0, Ca, Cb, P1, step) => {
+    const pts = [];
+    const n = Math.max(10, Math.round(Math.hypot(P1.x - P0.x, P1.z - P0.z) * 1.4 / step));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, u = 1 - t;
+      pts.push({
+        x: u * u * u * P0.x + 3 * u * u * t * Ca.x + 3 * u * t * t * Cb.x + t * t * t * P1.x,
+        z: u * u * u * P0.z + 3 * u * u * t * Ca.z + 3 * u * t * t * Cb.z + t * t * t * P1.z,
+      });
+    }
+    return pts;
+  };
+  const tangentAt = (pts, i) => {
+    const a = pts[Math.max(0, i - 1)], b2 = pts[Math.min(pts.length - 1, i + 1)];
+    const dx = b2.x - a.x, dz = b2.z - a.z;
+    const l = Math.hypot(dx, dz) || 1;
+    return { x: dx / l, z: dz / l };
+  };
+  const streets = [];
+  const main = sampleQuad(A, CM, E, 2);
+  streets.push({ pts: main, fades: true, dense: true }); // rue principale bâtie
+  // Boucle : quitte la principale, gonfle d'un côté, la rejoint plus loin
+  {
+    const i1 = Math.floor(main.length * (0.2 + rng() * 0.1));
+    const i2 = Math.floor(main.length * (0.6 + rng() * 0.15));
+    const fL = rng() < 0.5 ? 1 : -1;
+    const t1 = tangentAt(main, i1), t2 = tangentAt(main, i2);
+    const b = vRad * (0.3 + rng() * 0.16), g = 14;
+    const Ca = { x: main[i1].x + t1.x * g + t1.z * fL * b,
+                 z: main[i1].z + t1.z * g - t1.x * fL * b };
+    const Cb = { x: main[i2].x - t2.x * g + t2.z * fL * b,
+                 z: main[i2].z - t2.z * g - t2.x * fL * b };
+    streets.push({ pts: sampleCubic(main[i1], Ca, Cb, main[i2], 2), fades: false, dense: true });
+    // Gros bourg : une SECONDE boucle de l'autre côté de la principale
+    if (nDense + nVilla > 24) {
+      const i3 = Math.floor(main.length * (0.35 + rng() * 0.1));
+      const i4 = Math.floor(main.length * (0.72 + rng() * 0.12));
+      const t3 = tangentAt(main, i3), t4 = tangentAt(main, i4);
+      const b2 = vRad * (0.22 + rng() * 0.12);
+      const Cc2 = { x: main[i3].x + t3.x * g - t3.z * fL * b2,
+                    z: main[i3].z + t3.z * g + t3.x * fL * b2 };
+      const Cd2 = { x: main[i4].x - t4.x * g - t4.z * fL * b2,
+                    z: main[i4].z - t4.z * g + t4.x * fL * b2 };
+      streets.push({ pts: sampleCubic(main[i3], Cc2, Cd2, main[i4], 2), fades: false, dense: true });
+    }
+    // Ruelles de liaison : relient la principale à la boucle (jamais de
+    // cul-de-sac) → elles referment des îlots bâtis et ajoutent du linéaire de
+    // façade dense au cœur, comme le lacis d'un vieux village.
+    const loopPts = streets[1].pts;
+    const nCon = 2 + (rng() < 0.5 ? 1 : 0);
+    for (let ci2 = 0; ci2 < nCon; ci2++) {
+      const lp = loopPts[Math.floor(loopPts.length * (0.25 + ci2 * 0.5 / nCon + rng() * 0.12))];
+      // point le plus proche sur la principale
+      let bi = 0, bd = Infinity;
+      for (let i = 0; i < main.length; i++) {
+        const d = (main[i].x - lp.x) ** 2 + (main[i].z - lp.z) ** 2;
+        if (d < bd) { bd = d; bi = i; }
+      }
+      const mp = main[bi];
+      if (Math.hypot(mp.x - lp.x, mp.z - lp.z) < 12) continue; // trop court
+      const tm = tangentAt(main, bi);
+      const midx = (mp.x + lp.x) / 2 + tm.x * (rng() - 0.5) * 8;
+      const midz = (mp.z + lp.z) / 2 + tm.z * (rng() - 0.5) * 8;
+      streets.push({ pts: sampleQuad(mp, { x: midx, z: midz }, lp, 2), fades: false, dense: true });
+    }
+    // Venelles de lotissement : RAYONNENT vers l'extérieur depuis la boucle,
+    // là où la périphérie est dégagée → ce sont elles qui portent les villas
+    // sur parcelle. Elles partent tangentes, s'incurvent dans le sens radial
+    // et finissent en chemin de terre : la couronne pavillonnaire du bourg.
+    const nLanes = 3 + (rng() < 0.6 ? 1 : 0);
+    for (let li = 0; li < nLanes; li++) {
+      const li0 = Math.floor(((li + 0.5) / nLanes + rng() * 0.12) * loopPts.length) % loopPts.length;
+      const lp = loopPts[li0];
+      let rx2 = lp.x - vx, rz2 = lp.z - vz;         // direction radiale sortante
+      const rl = Math.hypot(rx2, rz2) || 1;
+      rx2 /= rl; rz2 /= rl;
+      const tv = tangentAt(loopPts, li0);
+      const L2 = 30 + rng() * 24;
+      const Cc = { x: lp.x + tv.x * 8 + rx2 * L2 * 0.4,
+                   z: lp.z + tv.z * 8 + rz2 * L2 * 0.4 };
+      const P3 = { x: lp.x + rx2 * L2 + tv.x * (rng() - 0.5) * 14,
+                   z: lp.z + rz2 * L2 + tv.z * (rng() - 0.5) * 14 };
+      streets.push({ pts: sampleQuad(lp, Cc, P3, 2), fades: true, dense: false });
+    }
+  }
+  // La place : sur la principale, au plus près du centre du bourg
+  let pi = 0, pd = Infinity;
+  for (let i = 0; i < main.length; i++) {
+    const d = (main[i].x - vx) ** 2 + (main[i].z - vz) ** 2;
+    if (d < pd) { pd = d; pi = i; }
+  }
+  const px = main[pi].x, pz = main[pi].z;
+  const placeR = 8 + (nDense + nVilla) * 0.08;
+  const discs = [{ x: px, z: pz, r: placeR }];
+
+  // Champ de distance au réseau : précalculé une fois par bourg, interrogé
+  // partout en O(1) (bilinéaire). La distance min de deux rues qui se croisent
+  // dessine d'elle-même des raccords arrondis.
+  const FB = vRad + 25, FRES = 2.5;
+  const FN = Math.ceil((FB * 2) / FRES) + 1;
+  const field = new Float32Array(FN * FN);
+  {
+    const segsF = [];
+    for (const st of streets) {
+      // les rues qui s'effacent en chemin sortent du champ AVANT leur bout :
+      // bombé, teinte et exclusions s'arrêtent, seule la traîne du ruban
+      // (alpha + poudrage) continue sur l'herbe - fin organique
+      const iMax = st.pts.length - 1 - (st.fades ? 5 : 0);
+      for (let i = 0; i < iMax; i++) {
+        const a = st.pts[i], b2 = st.pts[i + 1];
+        const dx = b2.x - a.x, dz = b2.z - a.z;
+        const l = Math.hypot(dx, dz) || 1;
+        segsF.push(a.x, a.z, dx / l, dz / l, l);
+      }
+    }
+    for (let iz = 0; iz < FN; iz++) {
+      for (let ix = 0; ix < FN; ix++) {
+        const wx = vx - FB + ix * FRES, wz = vz - FB + iz * FRES;
+        let best = Infinity;
+        for (let k = 0; k < segsF.length; k += 5) {
+          const d = ptSegDist(segsF[k], segsF[k + 1], segsF[k + 2], segsF[k + 3], segsF[k + 4], wx, wz);
+          if (d < best) best = d;
+        }
+        field[iz * FN + ix] = best;
+      }
+    }
+  }
+
+  const v = { vz, vx, jx, side, vRad, elev, e0, bendA, midBump,
+              ax: A.x, az: A.z, zBand: vRad + 45, streets, discs,
+              field, FN, FB, FRES,
+              houses: [], fences: [], trees: [] };
+
+  // --- Maisons. Cœur ancien (traversante + abords de l'entrée) : mitoyennes,
+  // alignées, serrées. Périphérie de l'anneau : villas sur parcelle clôturée.
+  let cDense = 0, cVilla = 0;
+  // Pose une maison sur l'axe (sx,sz) de tangente (tx2,tz2), côté f
+  const tryHouse = (sx, sz, tx2, tz2, f, dense2, variant, s) => {
+    if (dense2 ? cDense >= nDense : cVilla >= nVilla) return;
+    const nxO = tz2, nzO = -tx2; // normale de la rue
+    const HV = HOUSE_VARIANTS[variant];
+    const hw = HV.W * s, hd = HV.D * s;
+    const setback = dense2 ? SROAD_HALF + 1.0 + hd / 2
+                           : SROAD_HALF + 2.8 + rng() * 1.5 + hd / 2;
+    const hx = sx + nxO * setback * f, hz = sz + nzO * setback * f;
+    // reste sur le plateau (les villas de la couronne peuvent aller plus loin)
+    if (Math.hypot(hx - vx, hz - vz) > vRad * (dense2 ? 0.86 : 1.0)) return;
+    // façade (+z locale) tournée vers la rue
+    const rot = Math.atan2(-nxO * f, -nzO * f) + (rng() - 0.5) * (dense2 ? 0.04 : 0.1);
+    const ca = Math.cos(rot), sa = Math.sin(rot);
+    if (!netClear(v, hx, hz, SROAD_HALF + hd / 2 + 0.4)) return;
+    // chevauchement : test en boîte dans le repère de la maison
+    const bad = v.houses.some((o) => {
+      const HO = HOUSE_VARIANTS[o.variant];
+      const dxh = o.x - hx, dzh = o.z - hz;
+      const lx = dxh * ca - dzh * sa;
+      const lz = dxh * sa + dzh * ca;
+      return Math.abs(lx) < (hw + HO.W * o.s) / 2 + (dense2 ? 0.15 : 2)
+          && Math.abs(lz) < (hd + HO.D * o.s) / 2 + (dense2 ? 0.8 : 2);
+    });
+    if (bad) return;
+    const fc = FACADE_COLORS[(rng() * FACADE_COLORS.length) | 0].clone();
+    fc.offsetHSL((rng() - 0.5) * 0.02, (rng() - 0.5) * 0.1, (rng() - 0.5) * 0.05);
+    const rc = HROOF_COLORS[(rng() * HROOF_COLORS.length) | 0].clone();
+    rc.offsetHSL((rng() - 0.5) * 0.02, (rng() - 0.5) * 0.1, (rng() - 0.5) * 0.04);
+    const sc = SHUTTER_COLORS[(rng() * SHUTTER_COLORS.length) | 0];
+    const hh = { x: hx, z: hz, rot, variant, s,
+                 r: Math.hypot(hw, hd) / 2 + 1.2, fc, rc, sc, plot: null };
+    if (dense2) cDense++;
+    else {
+      cVilla++;
+      // Parcelle : rectangle aligné sur la maison, façade côté rue
+      const plotW = hw + 4 + rng() * 3;
+      const plotD = hd + 9 + rng() * 5;
+      const off2 = plotD / 2 - hd / 2 - 1.2; // la maison est au bord avant
+      hh.plot = { x: hx - sa * off2, z: hz - ca * off2, w: plotW, d: plotD, ca, sa };
+      addFences(v, hh, rng);
+      if (rng() < 0.55) { // arbre de jardin, derrière la maison
+        const l = (rng() - 0.5) * (plotW - 5);
+        const b2 = plotD * (0.12 + rng() * 0.25);
+        v.trees.push({ x: hh.plot.x + ca * l - sa * b2,
+                       z: hh.plot.z - sa * l - ca * b2, s: 0.75 + rng() * 0.5 });
+      }
+    }
+    v.houses.push(hh);
+  };
+  // On longe chaque rue en posant des maisons : mitoyennes des DEUX côtés
+  // dans le cœur (près de la place), villas éparses au-delà
+  const polyLen = (pts) => {
+    let l = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      l += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+    }
+    return l;
+  };
+  const polyAt = (pts, s) => {
+    let acc = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const dx = pts[i + 1].x - pts[i].x, dz = pts[i + 1].z - pts[i].z;
+      const l = Math.hypot(dx, dz);
+      if (acc + l >= s) {
+        const t = (s - acc) / l;
+        return { x: pts[i].x + dx * t, z: pts[i].z + dz * t, tx: dx / l, tz: dz / l };
+      }
+      acc += l;
+    }
+    return null;
+  };
+  const walkStreet = (pts, dense0, m0, m1) => {
+    const total = polyLen(pts);
+    let f = rng() < 0.5 ? 1 : -1;
+    let s = m0 + rng() * 4;
+    while (s < total - m1) {
+      const P = polyAt(pts, s);
+      if (!P) break;
+      const dense2 = dense0;
+      const mk = (ff) => {
+        const variant = dense2 ? (rng() < 0.55 ? 2 : 0) : (rng() < 0.55 ? 0 : 1);
+        const sc2 = dense2 ? 0.88 + rng() * 0.16 : 0.95 + rng() * 0.2;
+        tryHouse(P.x, P.z, P.tx, P.tz, ff, dense2, variant, sc2);
+        return HOUSE_VARIANTS[variant].W * sc2;
+      };
+      let hw = mk(f);
+      if (dense2) {
+        if (rng() < 0.9) hw = Math.max(hw, mk(-f)); // le cœur bâtit des deux côtés
+      } else {
+        if (rng() < 0.55) mk(-f); // les villas aussi se font face, parfois
+        f = rng() < 0.6 ? -f : f;
+      }
+      s += dense2 ? hw + 0.35 + rng() * 0.5 : hw + 5.5 + rng() * 3.5;
+    }
+  };
+  walkStreet(main, true, 10, 14); // marges : jonction d'accès et bout qui s'efface
+  for (let i = 1; i < streets.length; i++) {
+    walkStreet(streets[i].pts, streets[i].dense, 7, streets[i].fades ? 12 : 7);
+  }
+  // seconde passe sur les rues denses si le budget mitoyennes n'est pas rempli
+  if (cDense < nDense) {
+    for (const st2 of streets) if (st2.dense) walkStreet(st2.pts, true, 8, st2.fades ? 12 : 6);
+  }
+  // — Entrée de bourg : des villas le long de la route d'accès, si le pays
+  // y est assez plat (sinon on laisse la campagne reprendre tout de suite)
+  {
+    const strip = [];
+    for (let i = 16; i >= 0; i--) {
+      const x2 = A.x - side * i * 2.8;
+      strip.push({ x: x2, z: accessZ(v, x2) });
+    }
+    let flat = true;
+    for (const q2 of [strip[0], strip[8], strip[16]]) {
+      if (Math.abs(terrainCoarse(q2.x, q2.z) - accessElev(v, q2.x)) > 3) { flat = false; break; }
+    }
+    if (flat) walkStreet(strip, false, 4, 10);
+  }
+  if (v.houses.length < 12) return null; // emplacement trop contraint, on retente
+
+  // — Platanes de la place, en couronne
+  const nT = 4 + (rng() * 3 | 0);
+  for (let i = 0; i < nT; i++) {
+    const a2 = (i / nT) * Math.PI * 2 + rng() * 0.5;
+    const rr = placeR + 2.5 + rng() * 1.5;
+    const tx = px + Math.cos(a2) * rr, tz = pz + Math.sin(a2) * rr;
+    if (!netClear(v, tx, tz, SROAD_HALF + 1.2)) continue;
+    if (v.houses.some((o) => (o.x - tx) ** 2 + (o.z - tz) ** 2 < (o.r + 2) ** 2)) continue;
+    v.trees.push({ x: tx, z: tz, s: 1.05 + rng() * 0.5 });
+  }
+  return v;
+}
+
+// Distance au réseau de rues du bourg : lecture bilinéaire du champ précalculé
+function fieldDist(v, x, z) {
+  const gx = (x - (v.vx - v.FB)) / v.FRES;
+  const gz = (z - (v.vz - v.FB)) / v.FRES;
+  const n = v.FN;
+  const ix = Math.max(0, Math.min(n - 2, Math.floor(gx)));
+  const iz = Math.max(0, Math.min(n - 2, Math.floor(gz)));
+  const fx = Math.min(1, Math.max(0, gx - ix));
+  const fz = Math.min(1, Math.max(0, gz - iz));
+  const a = v.field[iz * n + ix], b = v.field[iz * n + ix + 1];
+  const c = v.field[(iz + 1) * n + ix], d = v.field[(iz + 1) * n + ix + 1];
+  return (a * (1 - fx) + b * fx) * (1 - fz) + (c * (1 - fx) + d * fx) * fz;
+}
+
+// Un point est-il assez loin de TOUT le réseau du bourg (rues, places, accès) ?
+function netClear(v, x, z, need) {
+  if (fieldDist(v, x, z) < need) return false;
+  for (const c of v.discs) if (Math.hypot(x - c.x, z - c.z) < c.r + need - SROAD_HALF) return false;
+  // corridor de la route d'accès (distance exacte à la courbe)
+  if ((x - v.jx) * v.side > -6 && (x - v.ax) * v.side < 2) {
+    if (Math.abs(z - accessZ(v, x)) < need + (AROAD_HALF - SROAD_HALF)) return false;
+  }
+  return true;
+}
+
+// Clôture d'une parcelle de villa : panneaux instanciés sur le périmètre,
+// avec un portail (trou) devant la façade. Les panneaux qui tomberaient sur
+// une rue, une place ou l'accès sont simplement omis (la cour s'ouvre dessus).
+function addFences(v, hh, rng) {
+  const p = hh.plot;
+  const ux2 = p.ca, uz2 = -p.sa;   // axe largeur de la parcelle
+  const bx2 = -p.sa, bz2 = -p.ca;  // axe profondeur (vers l'arrière)
+  const fCol = FENCE_COLORS[(rng() * FENCE_COLORS.length) | 0];
+  const run = (x0, z0, dx2, dz2, len) => {
+    if (len < 1.2) return;
+    const n = Math.max(1, Math.round(len / 2.2));
+    const st = len / n;
+    const rotF = Math.atan2(-dz2, dx2);
+    for (let i = 0; i < n; i++) {
+      const fx = x0 + dx2 * (i + 0.5) * st, fz = z0 + dz2 * (i + 0.5) * st;
+      if (!netClear(v, fx, fz, SROAD_HALF + 1.0)) continue;
+      v.fences.push({ x: fx, z: fz, rot: rotF, sx: st / 2.2, c: fCol });
+    }
+  };
+  const hw2 = p.w / 2, hd2 = p.d / 2;
+  const flx = p.x - bx2 * hd2 - ux2 * hw2, flz = p.z - bz2 * hd2 - uz2 * hw2; // coin avant gauche
+  const frx = p.x - bx2 * hd2 + ux2 * hw2, frz = p.z - bz2 * hd2 + uz2 * hw2;
+  const blx = flx + bx2 * p.d, blz = flz + bz2 * p.d;
+  run(flx, flz, bx2, bz2, p.d);  // côté gauche
+  run(frx, frz, bx2, bz2, p.d);  // côté droit
+  run(blx, blz, ux2, uz2, p.w);  // fond
+  // avant : deux tronçons de part et d'autre du portail/de la maison
+  const lf = hw2 - (HOUSE_VARIANTS[hh.variant].W * hh.s) / 2 - 1.2;
+  run(flx, flz, ux2, uz2, lf);
+  run(frx - ux2 * lf, frz - uz2 * lf, ux2, uz2, lf);
+}
+
+// z de l'axe de la route d'accès à l'abscisse x (rejoint l'entrée A du bourg).
+// Exportée : la mini-carte GPS (gps.js) échantillonne cette courbe pour tracer
+// la route d'accès de chaque bourg.
+export function accessZ(v, x) {
+  let t = (x - v.jx) / (v.ax - v.jx);
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const s = t * t * (3 - 2 * t);
+  return v.vz + (v.az - v.vz) * s + Math.sin(Math.PI * t) * v.bendA;
+}
+
+// Profil en long de l'accès : de la piste (e0) au plateau (elev), bosse
+// médiane amortie pour suivre mollement le terrain traversé
+function accessElev(v, x) {
+  let t = (x - v.jx) / (v.ax - v.jx);
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const s = t * t * (3 - 2 * t);
+  const e = v.e0 * (1 - s) + v.elev * s + v.midBump * 4 * t * (1 - t);
+  return e < WATER_LEVEL + 1 ? WATER_LEVEL + 1 : e;
+}
+
+// Distance « à l'axe » du réseau du bourg + demi-largeur associée. Les places
+// comptent comme des rues épaisses : au bord du disque, rd = SROAD_HALF.
+// Remplit le couple (rd, halfW) minimal au sens (rd - halfW).
+let netRd = Infinity, netHalf = SROAD_HALF;
+function networkDist(v, x, z, withAccess) {
+  netRd = Infinity;
+  netHalf = SROAD_HALF;
+  if (withAccess && (x - v.jx) * v.side > -6 && (x - v.ax) * v.side < 2) {
+    const dza = Math.abs(z - accessZ(v, x));
+    if (dza - AROAD_HALF < netRd - netHalf) { netRd = dza; netHalf = AROAD_HALF; }
+  }
+  const dF = fieldDist(v, x, z);
+  if (dF - SROAD_HALF < netRd - netHalf) { netRd = dF; netHalf = SROAD_HALF; }
+  for (const c of v.discs) {
+    const d = Math.max(0, Math.hypot(x - c.x, z - c.z) - c.r + SROAD_HALF);
+    if (d - SROAD_HALF < netRd - netHalf) { netRd = d; netHalf = SROAD_HALF; }
+  }
+}
+
+// Empreinte d'un village sur le relief : plateau bâti + rampe d'accès +
+// bombé/accotements de toutes les rues
+function villageHeight(v, x, z, h) {
+  const dx = x - v.vx, dzv = z - v.vz;
+  const dc = Math.sqrt(dx * dx + dzv * dzv);
+  const w = 14 + Math.abs(h - v.elev) * 1.3;
+  if (dc < v.vRad + w) {
+    const t = smoothstep(v.vRad * 0.55, v.vRad + w, dc);
+    // micro-bosselage des jardins : le bourg n'est pas un billard
+    h = (v.elev + noise.noise2D(x * 0.05 + 9, z * 0.05) * 0.14) * (1 - t) + h * t;
+  }
+  // Rampe de la route d'accès : corridor taillé jusqu'à l'entrée du bourg
+  if ((x - v.jx) * v.side > -6 && (x - v.ax) * v.side < 2) {
+    const dza = Math.abs(z - accessZ(v, x));
+    if (dza < 40) {
+      const aE = accessElev(v, x);
+      const w2 = 4.5 + Math.abs(h - aE) * 1.05;
+      if (dza < AROAD_HALF + w2) {
+        const t = smoothstep(AROAD_HALF, AROAD_HALF + w2, dza);
+        h = aE * (1 - t) + h * t;
+      }
+    }
+  }
+  // Bombé du bitume, léger. PAS d'accotement creusé : à la maille du sol
+  // (1,7 m), le sillon de -12 cm devenait des ondulations éclairées qui
+  // dessinaient un halo flou autour de chaque rue.
+  networkDist(v, x, z, true);
+  if (netRd < netHalf) h += 0.055 * (1 - (netRd / netHalf) ** 2);
+  return h;
+}
+
+// Requête « emprise village » partagée par l'herbe, la végétation et les
+// couleurs du sol. Zone : 0 libre, 1 rue/route (bitume + accotement),
+// 2 plateau du bourg, 3 emprise d'une maison ; `garden` = dans une parcelle
+// de villa. Résultat réutilisé (chemin très chaud : aucune allocation).
+const vq = { zone: 0, road: Infinity, roadHalf: SROAD_HALF, dcN: Infinity, garden: false, v: null };
+export function villageQuery(x, z) {
+  vq.zone = 0; vq.road = Infinity; vq.roadHalf = SROAD_HALF;
+  vq.dcN = Infinity; vq.garden = false; vq.v = null;
+  const ci = Math.floor(z * INV_VCELL);
+  for (let c = ci - 1; c <= ci + 1; c++) {
+    const v = villageForCell(c);
+    if (v === null) continue;
+    const adz = z - v.vz;
+    if (adz > v.zBand || adz < -v.zBand) continue;
+    vq.v = v;
+    networkDist(v, x, z, true);
+    if (netRd - netHalf < vq.road - vq.roadHalf) { vq.road = netRd; vq.roadHalf = netHalf; }
+    const dx = x - v.vx;
+    const dcN = Math.sqrt(dx * dx + adz * adz) / v.vRad;
+    if (dcN < vq.dcN) vq.dcN = dcN;
+    if (dcN < 1.5) { // large : couvre aussi les villas de l'entrée de bourg
+      if (dcN < 1.05 && vq.zone === 0) vq.zone = 2;
+      for (const hh of v.houses) {
+        const hdx = x - hh.x, hdz = z - hh.z;
+        if (hdx * hdx + hdz * hdz < hh.r * hh.r) { vq.zone = 3; break; }
+        if (hh.plot) {
+          const p = hh.plot;
+          const lx = (x - p.x) * p.ca - (z - p.z) * p.sa;
+          const lz = (x - p.x) * p.sa + (z - p.z) * p.ca;
+          if (Math.abs(lx) < p.w / 2 && Math.abs(lz) < p.d / 2) vq.garden = true;
+        }
+      }
+    }
+  }
+  // Emprise « voirie » SERRÉE (bord de chaussée + accotement) : au-delà,
+  // l'herbe repousse. Trop large, elle dénudait une bande de ~11 m et les
+  // rues n'étaient plus que de larges halos flous au milieu d'un pré rasé.
+  if (vq.zone !== 3 && vq.road < vq.roadHalf + 1.2) vq.zone = 1;
+  return vq;
+}
+
 export function heightAt(x, z) {
   const rx = roadCenterX(z);
   const off = x - rx;
@@ -273,6 +806,16 @@ export function heightAt(x, z) {
   h += noise.noise2D(x * 0.05, z * 0.05) * 0.25 * (0.2 + 0.8 * offTrail);
   h += noise.noise2D(x * 0.035, z * 0.035) * 1.1 * smoothstep(TRAIL_HALF + 1, SHOULDER, d);
   if (d < RIBBON_HALF) h += roadRelief(off, z);
+  // Empreinte des villages : plateau bâti + rue goudronnée (par-dessus le
+  // micro-relief, que le blend écrase naturellement sur la chaussée)
+  const ci = Math.floor(z * INV_VCELL);
+  for (let c = ci - 1; c <= ci + 1; c++) {
+    const v = villageForCell(c);
+    if (v === null) continue;
+    const dzv = z - v.vz;
+    if (dzv > v.zBand || dzv < -v.zBand) continue;
+    h = villageHeight(v, x, z, h);
+  }
   return h;
 }
 
@@ -353,6 +896,22 @@ function vertexColor(wx, wz, h, ny, jitter) {
   // rien ne détonne au bord (ni vert ni brun sombre)
   const t = 1 - smoothstep(RIBBON_HALF - 1.2, RIBBON_HALF + 0.4, roadDist(wx, wz));
   if (t > 0) tmpColor.lerp(cDirt, t * 0.9);
+  // Villages : bitume sous les rubans de voirie, pelouses entretenues dans
+  // les parcelles des villas, sol tassé au cœur du bourg
+  const q = villageQuery(wx, wz);
+  // Le RUBAN d'asphalte (haute résolution) porte la route et son arête : le
+  // sol ne fait plus que s'assombrir DISCRÈTEMENT juste dessous, pour que la
+  // frange semi-transparente ne laisse pas voir du vert vif. Une teinte large
+  // ici serait forcément baveuse (maille de sol : 1,7 m).
+  if (q.road < q.roadHalf + 1.0) {
+    const jFade = smoothstep(TRAIL_HALF + 0.6, TRAIL_HALF + 4, roadDist(wx, wz));
+    tmpColor.lerp(cAsphaltDark, 0.55 * jFade * (1 - smoothstep(q.roadHalf - 1.2, q.roadHalf + 1.0, q.road)));
+  } else if (q.garden) {
+    tmpColor.lerp(cGarden, 0.45);
+  } else if (q.dcN < 1) {
+    // voile de sol tassé TRÈS léger : sinon tout le bourg vire au beige
+    tmpColor.lerp(cVillageGround, 0.2 * (1 - smoothstep(0.35, 1, q.dcN)));
+  }
   // Zones incendiées : le sol vire à la cendre, par-dessus tout le reste.
   // sc >= 2 : tranchée coupe-feu → terre retournée brune, pas cendre
   if (scorchAt) {
@@ -468,7 +1027,87 @@ const logGeo = (() => {
   branch.translate(0.9, 0.75, 0.2);
   return mergeGeometries([trunk, branch]);
 })();
+// --- Maisons de village : corps + pignons (façade), toit à deux pans débordant
+// avec faîtière et cheminée (terre cuite), vitres sombres, porte et volets
+// colorés par instance. Quatre InstancedMesh par variante, posés d'un bloc.
+function makeHouse(W, D, wallH, roofH, floors) {
+  const ov = 0.35; // débord de toit
+  // Corps : boîte + pignons triangulaires (même teinte de façade)
+  const box = new THREE.BoxGeometry(W, wallH, D).toNonIndexed();
+  box.translate(0, wallH / 2, 0);
+  const gable = new THREE.BufferGeometry();
+  gable.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    W / 2, wallH, D / 2,    W / 2, wallH, -D / 2,    W / 2, wallH + roofH, 0,
+    -W / 2, wallH, -D / 2,  -W / 2, wallH, D / 2,    -W / 2, wallH + roofH, 0,
+  ]), 3));
+  gable.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(12), 2));
+  gable.computeVertexNormals();
+  const body = mergeGeometries([box, gable]);
+  // Toit : deux pans qui débordent, faîtière, cheminée
+  const slope = Math.hypot(D / 2 + ov, roofH) + 0.25;
+  const ang = Math.atan2(roofH, D / 2 + ov);
+  const panN = new THREE.BoxGeometry(W + ov * 2, 0.13, slope);
+  panN.rotateX(ang);
+  panN.translate(0, wallH + roofH / 2 + 0.04, (D / 2 + ov) / 2);
+  const panS = new THREE.BoxGeometry(W + ov * 2, 0.13, slope);
+  panS.rotateX(-ang);
+  panS.translate(0, wallH + roofH / 2 + 0.04, -(D / 2 + ov) / 2);
+  const ridge = new THREE.BoxGeometry(W + ov * 2 + 0.1, 0.14, 0.34);
+  ridge.translate(0, wallH + roofH + 0.06, 0);
+  const chimney = new THREE.BoxGeometry(0.55, 1.15, 0.55);
+  chimney.translate(W * 0.28, wallH + roofH * 0.5 + 0.4, -D * 0.18);
+  const roof = mergeGeometries([panN, panS, ridge, chimney]);
+  // Menuiseries : vitre sombre encadrée d'une paire de volets
+  const glassParts = [], woodParts = [];
+  const winW = 0.95, winH = 1.15;
+  const addWin = (wx, wy, sgn) => {
+    const g = new THREE.BoxGeometry(winW, winH, 0.16);
+    g.translate(wx, wy, sgn * (D / 2 + 0.03));
+    glassParts.push(g);
+    for (const ss of [-1, 1]) {
+      const sh = new THREE.BoxGeometry(0.3, winH + 0.06, 0.09);
+      sh.translate(wx + ss * (winW / 2 + 0.19), wy, sgn * (D / 2 + 0.05));
+      woodParts.push(sh);
+    }
+  };
+  const door = new THREE.BoxGeometry(1.05, 2.05, 0.14);
+  door.translate(-W * 0.22, 1.03, D / 2 + 0.03);
+  woodParts.push(door);
+  addWin(W * 0.14, 1.62, 1);
+  if (W > 8) addWin(W * 0.37, 1.62, 1);
+  addWin(W * 0.05, 1.62, -1);
+  if (floors === 2) { addWin(-W * 0.22, wallH - 1.15, 1); addWin(W * 0.14, wallH - 1.15, 1); }
+  return { body, roof, glass: mergeGeometries(glassParts), wood: mergeGeometries(woodParts), W, D };
+}
+const HOUSE_VARIANTS = [
+  makeHouse(7.5, 5.4, 3.0, 1.9, 1),    // mas
+  makeHouse(10.5, 5.8, 3.2, 2.05, 1),  // longère
+  makeHouse(6.2, 5.2, 5.2, 1.8, 2),    // maison de village R+1
+];
+
+// Panneau de clôture (2,2 m) : deux poteaux + trois lisses - instancié sur le
+// périmètre des parcelles de villas, étiré via l'échelle x
+const fenceGeo = (() => {
+  const parts = [];
+  for (const px of [-0.95, 0.95]) {
+    const post = new THREE.BoxGeometry(0.14, 1.15, 0.14);
+    post.translate(px, 0.575, 0);
+    parts.push(post);
+  }
+  for (const py of [0.32, 0.68, 1.02]) {
+    const rail = new THREE.BoxGeometry(2.2, 0.15, 0.05);
+    rail.translate(0, py, 0);
+    parts.push(rail);
+  }
+  return mergeGeometries(parts);
+})();
+
 const SHARED_GEOS = new Set([trunkGeo, pineGeo, blobGeo, bushGeo, rockGeo, baleGeo, wheatGeo, sproutGeo, stumpGeo, logGeo]);
+for (const hv of HOUSE_VARIANTS) {
+  SHARED_GEOS.add(hv.body); SHARED_GEOS.add(hv.roof);
+  SHARED_GEOS.add(hv.glass); SHARED_GEOS.add(hv.wood);
+}
+SHARED_GEOS.add(fenceGeo);
 
 const trunkMat = new THREE.MeshStandardMaterial({ color: '#7a5230', flatShading: true });
 // Bois mort : blanc + couleur d'instance (gris délavé, ou charbon après le feu)
@@ -486,6 +1125,11 @@ leafMat.onBeforeCompile = (shader) => {
 };
 const rockMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true });
 const baleMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
+// Maisons : murs crépis mats, tuiles, menuiseries - teintés par instance
+const houseWallMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.95 });
+const houseRoofMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
+const houseWoodMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.85 });
+const houseGlassMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.4, metalness: 0.1 });
 // Blé et avoine : le champ ONDULE. Des vagues de vent longues traversent la
 // parcelle, les épis se couchent puis se redressent (bend ∝ hauteur²), avec un
 // léger frisson par touffe. C'était le grand absent : le blé était figé.
@@ -582,6 +1226,12 @@ const STRAW_COLORS = ['#dcbd72', '#cfa95c', '#e3c987'].map((c) => new THREE.Colo
 const OAT_COLORS = ['#c4ca6c', '#b8c161', '#cdd37a'].map((c) => new THREE.Color(c));
 const SPROUT_COLORS = ['#7cbf4e', '#8fca5a', '#6cb047'].map((c) => new THREE.Color(c));
 const DEADWOOD_COLORS = ['#8a7a5f', '#7b6a52', '#96856a'].map((c) => new THREE.Color(c));
+// Villages : façades crème/ocre, toits terre cuite, volets pastel du Midi
+const FACADE_COLORS = ['#e9dcc3', '#f0e7d8', '#e3cba4', '#ddc9b3', '#e8d2ae'].map((c) => new THREE.Color(c));
+const HROOF_COLORS = ['#b06a4c', '#a75f45', '#bd7a58', '#96604a'].map((c) => new THREE.Color(c));
+const SHUTTER_COLORS = ['#7c8aa0', '#7f9c7a', '#a0764f', '#5f7a86', '#8a7f9a'].map((c) => new THREE.Color(c));
+const FENCE_COLORS = ['#cfc4ae', '#d8cfbb', '#b9ac93'].map((c) => new THREE.Color(c));
+const cGlassDark = new THREE.Color('#3a372e');
 
 // Teinte par instance : chaque arbre dévie un peu de sa couleur de palette -
 // casse la répétition des 4-5 teintes quand une forêt entière est à l'écran
@@ -600,6 +1250,14 @@ const cDirtDark = new THREE.Color('#886640');
 const cRut = new THREE.Color('#795b39');
 const cGravel = new THREE.Color('#9d968b');  // piste plus caillouteuse en montagne
 const cMossy = new THREE.Color('#6f9a49');   // bande centrale herbeuse entre les traces
+// Routes de village : bitume GRIS FROID et assez sombre pour trancher avec la
+// terre de la piste sous le soleil ambré (un gris chaud virait au taupe et les
+// deux revêtements devenaient indistinguables)
+const cAsphalt = new THREE.Color('#75797a');
+const cAsphaltDark = new THREE.Color('#5e6263');
+const cAsphaltRut = new THREE.Color('#54585a');
+const cVillageGround = new THREE.Color('#c4aa7e'); // sol tassé des places de bourg
+const cGarden = new THREE.Color('#84b34f');        // pelouses entretenues des parcelles
 const rowColor = new THREE.Color();
 const grassTmp = new THREE.Color();
 
@@ -700,6 +1358,220 @@ function buildTrail(originX, originZ, group) {
   if (run.length > 1) group.add(buildRibbon(run));
 }
 
+// --- Rubans goudronnés des villages : route d'accès (paramétrée en x), rues
+// du bourg (paramétrées le long de leur segment) et disques des carrefours et
+// de la place. Chaque rangée n'est émise QUE par le chunk qui contient son
+// centre (aucun doublon entre chunks voisins), la rangée suivante est ajoutée
+// en fin de course pour des coutures invisibles.
+// Éventails transversaux : la chaussée est PLEINE jusqu'à *_HALF, puis une
+// frange COURTE (~0,9 m) fond dans le sol. Franges longues = bords baveux.
+const ACROSS = (() => {
+  const half = [0, 0.55, 1.1, 1.6, 2.0, 2.35, AROAD_HALF, 2.9, 3.5];
+  return [...half.slice(1).reverse().map((n) => -n), ...half];
+})();
+const SCROSS = (() => {
+  const half = [0, 0.5, 1.0, 1.5, 1.9, 2.15, SROAD_HALF, 2.7, 3.3];
+  return [...half.slice(1).reverse().map((n) => -n), ...half];
+})();
+
+function asphaltColor(rel, wx, wz, target) {
+  target.copy(cAsphalt);
+  // plaques d'usure et rapiéçages
+  const patch = noise.noise2D(wx * 0.02 + 91, wz * 0.02) * 0.5 + 0.5;
+  target.lerp(cAsphaltDark, patch * 0.55);
+  // bandes de roulement légèrement plus sombres
+  const g = (Math.abs(rel) - 0.55) / 0.18;
+  target.lerp(cAsphaltRut, Math.exp(-g * g) * 0.2);
+  // Rive poussiéreuse : SEULEMENT sur l'extrême frange, et légère. Un virage
+  // large vers la terre sèche (réglage hérité de la piste) faisait ressembler
+  // le bitume à un chemin beige au lieu d'une chaussée grise.
+  const edge = smoothstep(1.0, 1.35, Math.abs(rel));
+  if (edge > 0) target.lerp(cDry, edge * 0.18);
+  target.offsetHSL(0, 0, noise.noise2D(wx * 0.15, wz * 0.15) * 0.008);
+  return target;
+}
+
+// Émet un ruban d'asphalte : rows = [{x, z, nx, nz, fade, ws?}] (centre de
+// rangée, normale transversale, fondu, évasement), cross = éventail
+// transversal. fx optionnel : { fade(wx,wz), tint(wx,wz,color) } par sommet -
+// utilisé pour fondre la route d'accès dans la piste à la jonction.
+function emitAsphaltRibbon(group, rows, cross, halfW, fx, yOff = 0.09) {
+  if (rows.length < 2) return;
+  const vpr = cross.length;
+  const positions = new Float32Array(rows.length * vpr * 3);
+  const colors = new Float32Array(rows.length * vpr * 3);
+  const fades = new Float32Array(rows.length * vpr);
+  const indices = [];
+  const edge = cross[vpr - 1];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const ws = r.ws || 1;
+    for (let s = 0; s < vpr; s++) {
+      const off = cross[s] * ws;
+      const wx = r.x + r.nx * off, wz = r.z + r.nz * off;
+      const o = (i * vpr + s) * 3;
+      positions[o] = wx;
+      positions[o + 1] = heightAt(wx, wz) + yOff;
+      positions[o + 2] = wz;
+      asphaltColor(cross[s] / halfW, wx, wz, rowColor);
+      if (fx) fx.tint(wx, wz, rowColor);
+      colors[o] = rowColor.r;
+      colors[o + 1] = rowColor.g;
+      colors[o + 2] = rowColor.b;
+      // Opaque jusqu'au bord de chaussée, puis frange TRÈS courte → ARÊTE NETTE
+      let f = (1 - smoothstep(halfW * ws, (halfW + 0.5) * ws, Math.abs(off))) * r.fade;
+      if (fx) f *= fx.fade(wx, wz);
+      fades[i * vpr + s] = f;
+    }
+  }
+  for (let i = 0; i < rows.length - 1; i++) {
+    const a = i * vpr, b = a + vpr;
+    for (let s = 0; s < vpr - 1; s++) {
+      indices.push(a + s, a + s + 1, b + s, a + s + 1, b + s + 1, b + s);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aFade', new THREE.BufferAttribute(fades, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, trailMat);
+  mesh.receiveShadow = true;
+  group.add(mesh);
+}
+
+// Disque d'asphalte de la place : posé au-dessus des rubans de rues, jante en
+// fondu d'alpha au rayon BRUITÉ - un contour organique, pas un cercle parfait
+function emitAsphaltDisc(group, cx, cz, r) {
+  const rings = [0, 0.55, 1, 1]; // facteurs de rayon (le dernier = jante fondue)
+  const ringFade = [1, 1, 1, 0];
+  const N = 26;
+  const positions = new Float32Array(rings.length * N * 3);
+  const colors = new Float32Array(rings.length * N * 3);
+  const fades = new Float32Array(rings.length * N);
+  const indices = [];
+  for (let j = 0; j < rings.length; j++) {
+    for (let k = 0; k < N; k++) {
+      const a = (k / N) * Math.PI * 2;
+      const ca2 = Math.cos(a), sa2 = Math.sin(a);
+      // rayon local bruité : la place mord irrégulièrement sur ses abords
+      const bite = noise.noise2D(cx * 0.05 + ca2 * 1.7, cz * 0.05 + sa2 * 1.7) * 1.6;
+      const rr = rings[j] * (r + bite) + (j === 3 ? 1.8 : 0);
+      const wx = cx + ca2 * rr, wz = cz + sa2 * rr;
+      const o = (j * N + k) * 3;
+      positions[o] = wx;
+      positions[o + 1] = heightAt(wx, wz) + 0.11; // la place coiffe les rubans de rue
+      positions[o + 2] = wz;
+      asphaltColor((rr / r) * 0.8, wx, wz, rowColor);
+      colors[o] = rowColor.r;
+      colors[o + 1] = rowColor.g;
+      colors[o + 2] = rowColor.b;
+      fades[j * N + k] = ringFade[j];
+    }
+  }
+  for (let j = 0; j < rings.length - 1; j++) {
+    for (let k = 0; k < N; k++) {
+      const a = j * N + k, a2 = j * N + ((k + 1) % N);
+      const b = a + N, b2 = a2 + N;
+      indices.push(a, a2, b, a2, b2, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aFade', new THREE.BufferAttribute(fades, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, trailMat);
+  mesh.receiveShadow = true;
+  group.add(mesh);
+}
+
+// Toute la voirie du village v qui appartient au chunk (originX, originZ)
+function buildVillageRoads(v, originX, originZ, group) {
+  const half = CHUNK_SIZE / 2;
+  const x0 = originX - half, x1 = originX + half;
+  const z0 = originZ - half, z1 = originZ + half;
+  const inChunk = (x, z) => x >= x0 && x < x1 && z >= z0 && z < z1;
+  const STEP = 1.6;
+
+  // — Route d'accès : de la jonction avec la piste à l'entrée A du bourg.
+  // À l'approche de la piste, la chaussée S'ÉVASE en trompette, se poudre de
+  // terre et son bord meurt en frange irrégulière : le raccord se fond dans
+  // la piste au lieu de s'arrêter en ligne droite.
+  {
+    const junctionFx = {
+      fade: (wx, wz) => {
+        const bite = noise.noise2D(wz * 0.16, wx * 0.16) * 1.2;
+        return smoothstep(TRAIL_HALF - 1.6 + bite, TRAIL_HALF + 2.8 + bite, roadDist(wx, wz));
+      },
+      tint: (wx, wz, c) => {
+        const dust = 1 - smoothstep(TRAIL_HALF + 1.5, TRAIL_HALF + 14, roadDist(wx, wz));
+        if (dust > 0) c.lerp(cDirt, dust * 0.55);
+      },
+    };
+    const xa = Math.min(v.jx, v.ax), xb = Math.max(v.jx, v.ax);
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) emitAsphaltRibbon(group, run, ACROSS, AROAD_HALF, junctionFx);
+      run = [];
+    };
+    const xs = [xa];
+    for (let i = Math.ceil(xa / STEP); i <= Math.floor(xb / STEP); i++) xs.push(i * STEP);
+    xs.push(xb);
+    for (const x of xs) {
+      const az = accessZ(v, x);
+      const g = ((x - v.jx) * v.side) / 9;   // évasement près de la jonction
+      const r = { x, z: az, nx: 0, nz: 1, fade: 1, ws: 1 + 1.15 * Math.exp(-g * g) };
+      if (inChunk(x, az)) run.push(r);
+      else if (run.length) { run.push(r); flush(); }
+    }
+    flush();
+  }
+
+  // — Rues du bourg : un ruban par polyligne. Les embranchements partent
+  // tangents à leur rue mère et les rubans se recouvrent aux jonctions
+  // (hauteurs décalées de quelques mm contre le z-fighting, couleurs en
+  // espace monde → raccords fluides et invisibles). Les rues marquées
+  // `fades` finissent en chemin : alpha qui s'efface + poudrage de terre.
+  for (let si = 0; si < v.streets.length; si++) {
+    const st = v.streets[si];
+    const pts = st.pts;
+    const last = pts[pts.length - 1];
+    const fx = st.fades ? {
+      fade: (wx, wz) => smoothstep(2.5, 9, Math.hypot(wx - last.x, wz - last.z)),
+      tint: (wx, wz, c2) => {
+        const d = 1 - smoothstep(4, 18, Math.hypot(wx - last.x, wz - last.z));
+        if (d > 0) c2.lerp(cDirt, d * 0.6);
+      },
+    } : null;
+    const yOff = 0.09 + (si % 4) * 0.004; // posé plus haut : plus de jupe creusée sous les rues
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) emitAsphaltRibbon(group, run, SCROSS, SROAD_HALF, fx, yOff);
+      run = [];
+    };
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const p0 = pts[Math.max(0, i - 1)];
+      const p1 = pts[Math.min(pts.length - 1, i + 1)];
+      let tx2 = p1.x - p0.x, tz2 = p1.z - p0.z;
+      const tl = Math.hypot(tx2, tz2) || 1;
+      tx2 /= tl; tz2 /= tl;
+      const r = { x: p.x, z: p.z, nx: -tz2, nz: tx2, fade: 1 };
+      if (inChunk(p.x, p.z)) run.push(r);
+      else if (run.length) { run.push(r); flush(); }
+    }
+    flush();
+  }
+
+  // — La place
+  for (const c of v.discs) {
+    if (inChunk(c.x, c.z)) emitAsphaltDisc(group, c.x, c.z, c.r);
+  }
+}
+
 // --- Herbe : brins courbes instanciés qui ondulent au vent, dégradé racine
 // sombre → pointe dorée, variation par brin. Vent animé dans le vertex shader.
 const GRASS_H = 0.46;
@@ -793,6 +1665,11 @@ function buildGrassChunk(cx, cz) {
       const wx = x0 + (ix + rng()) * GRASS_STEP;
       const wz = z0 + (iz + rng()) * GRASS_STEP;
       if (roadDist(wx, wz) < TRAIL_HALF + 0.5) continue;   // pas sur la piste
+      const q = villageQuery(wx, wz);
+      if (q.zone === 1 || q.zone === 3) continue;          // ni bitume, ni maisons
+      // L'herbe pousse NORMALEMENT dans le bourg (sauf voirie/maisons) : la
+      // raréfier sur tout le plateau effaçait la frontière herbe/chaussée et
+      // les rues se noyaient dans une zone pâle sans arête lisible.
       if (scorchAt && scorchAt(wx, wz) > 0.5) continue;    // l'herbe brûlée ne repousse pas
       const density = forestDensity(wx, wz);
       if (density > 0.55) continue;                        // pas sous la futaie dense
@@ -878,6 +1755,10 @@ function buildChunk(cx, cz) {
     if (dRoad < RIBBON_HALF + 0.5) {
       y -= 0.3 * (1 - smoothstep(RIBBON_HALF - 1.5, RIBBON_HALF + 0.5, dRoad));
     }
+    // PAS de jupe sous les rues du village : le plateau du bourg est déjà
+    // nivelé, et creuser 30 cm sur une grille de 1,7 m dessinait une tranchée
+    // en escalier aux bords hachés (l'effet « glitché » des routes goudronnées).
+    // Les rubans sont simplement posés un peu plus haut (voir emitAsphaltRibbon).
     pos.setY(i, y);
   }
   geo.computeVertexNormals();
@@ -912,6 +1793,7 @@ function buildChunk(cx, cz) {
     const wz = originZ + (rng() - 0.5) * CHUNK_SIZE;
     const d = roadDist(wx, wz);
     if (d < TRAIL_HALF + 2.4) continue; // les arbres frôlent le bord de piste, pas la piste
+    if (villageQuery(wx, wz).zone !== 0) continue; // l'emprise du village reste dégagée
     const m = mountainness(wx, wz);
     const farm = farmness(wx, wz, m);
     const density = forestDensity(wx, wz);
@@ -1025,6 +1907,7 @@ function buildChunk(cx, cz) {
         qPrev = q;
         if (q < 0) continue;
         if (roadDist(wx, wz) < TRAIL_HALF + 2) continue;
+        if (villageQuery(wx, wz).zone !== 0) continue; // pas de cultures ni haies au bourg
         // Limite de parcelle → haie (buissons serrés, arbre de haie parfois)
         if ((qW >= 0 && qW !== q) || (qS >= 0 && qS !== q)) {
           if (rng() < 0.55) {
@@ -1090,6 +1973,7 @@ function buildChunk(cx, cz) {
     if (farmness(wx, wz) < 0.55) continue;
     if (fieldPatch(wx, wz) !== 3) continue;
     if (roadDist(wx, wz) < TRAIL_HALF + 3) continue;
+    if (villageQuery(wx, wz).zone !== 0) continue;
     const h = heightAt(wx, wz);
     if (normalAt(wx, wz).y < 0.92) continue;
     dummy.position.set(wx, h - 0.05, wz);
@@ -1108,6 +1992,7 @@ function buildChunk(cx, cz) {
     const side = rng() < 0.5 ? -1 : 1;
     if (rng() < 0.55) { // caillou en bord (parfois sur le bord même) de piste
       const wx = rx + side * (TRAIL_HALF - 0.6 + rng() * 3.2);
+      if (villageQuery(wx, wz).zone === 1) continue; // pas sur le bitume de la jonction
       const s = 0.07 + rng() * 0.17;
       dummy.position.set(wx, heightAt(wx, wz) + s * 0.25, wz);
       dummy.rotation.set(rng() * Math.PI, rng() * Math.PI, 0);
@@ -1116,6 +2001,7 @@ function buildChunk(cx, cz) {
       rocks.push({ m: dummy.matrix.clone(), c: ROCK_COLORS[Math.floor(rng() * ROCK_COLORS.length)] });
     } else { // touffe d'herbe qui mord sur le bord
       const wx = rx + side * (TRAIL_HALF + 0.2 + rng() * 1.8);
+      if (villageQuery(wx, wz).zone === 1) continue;
       const s = 0.16 + rng() * 0.2;
       dummy.position.set(wx, heightAt(wx, wz) - 0.04, wz);
       dummy.rotation.set(0, rng() * Math.PI * 2, 0);
@@ -1131,6 +2017,7 @@ function buildChunk(cx, cz) {
     const wx = originX + (rng() - 0.5) * CHUNK_SIZE;
     const wz = originZ + (rng() - 0.5) * CHUNK_SIZE;
     if (roadDist(wx, wz) < TRAIL_HALF + 1.6) continue;
+    if (villageQuery(wx, wz).zone !== 0) continue;
     if (forestDensity(wx, wz) > 0.25) continue;
     const farm = farmness(wx, wz);
     if (farm > 0.35 && rng() < farm * 1.2) continue;
@@ -1155,6 +2042,61 @@ function buildChunk(cx, cz) {
     }
   }
 
+  // --- Villages : voirie, maisons, clôtures des parcelles et arbres du bourg ---
+  const hByVar = HOUSE_VARIANTS.map(() => null);
+  const fencePanels = [];
+  {
+    const halfC = CHUNK_SIZE / 2;
+    const ci = Math.floor(originZ * INV_VCELL);
+    for (let c = ci - 1; c <= ci + 1; c++) {
+      const v = villageForCell(c);
+      if (!v) continue;
+      buildVillageRoads(v, originX, originZ, group);
+      for (const fp of v.fences) {
+        if (fp.x < originX - halfC || fp.x >= originX + halfC) continue;
+        if (fp.z < originZ - halfC || fp.z >= originZ + halfC) continue;
+        dummy.position.set(fp.x, heightAt(fp.x, fp.z) - 0.06, fp.z);
+        dummy.rotation.set(0, fp.rot, 0);
+        dummy.scale.set(fp.sx, 1, 1);
+        dummy.updateMatrix();
+        fencePanels.push({ m: dummy.matrix.clone(), c: fp.c });
+      }
+      for (const hh of v.houses) {
+        if (hh.x < originX - halfC || hh.x >= originX + halfC) continue;
+        if (hh.z < originZ - halfC || hh.z >= originZ + halfC) continue;
+        dummy.position.set(hh.x, heightAt(hh.x, hh.z) - 0.08, hh.z);
+        dummy.rotation.set(0, hh.rot, 0);
+        dummy.scale.setScalar(hh.s);
+        dummy.updateMatrix();
+        const m = dummy.matrix.clone();
+        const slot = hByVar[hh.variant]
+          || (hByVar[hh.variant] = { body: [], roof: [], glass: [], wood: [] });
+        slot.body.push({ m, c: hh.fc });
+        slot.roof.push({ m, c: hh.rc });
+        slot.glass.push({ m, c: cGlassDark });
+        slot.wood.push({ m, c: hh.sc });
+        // Collision : deux disques le long de la façade
+        const HV = HOUSE_VARIANTS[hh.variant];
+        const ca = Math.cos(hh.rot), sa = Math.sin(hh.rot);
+        const span = HV.W * hh.s * 0.25;
+        const rr = (HV.D / 2) * hh.s + 0.4;
+        colliders.push({ x: hh.x + ca * span, z: hh.z - sa * span, r: rr });
+        colliders.push({ x: hh.x - ca * span, z: hh.z + sa * span, r: rr });
+      }
+      for (const tt of v.trees) {
+        if (tt.x < originX - halfC || tt.x >= originX + halfC) continue;
+        if (tt.z < originZ - halfC || tt.z >= originZ + halfC) continue;
+        dummy.position.set(tt.x, heightAt(tt.x, tt.z) - 0.1, tt.z);
+        dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+        dummy.scale.set(tt.s, tt.s * 1.05, tt.s);
+        dummy.updateMatrix();
+        trunks.push({ m: dummy.matrix.clone() });
+        blobs.push({ m: dummy.matrix.clone(), c: vary(rng, BLOB_COLORS[Math.floor(rng() * BLOB_COLORS.length)]) });
+        colliders.push({ x: tt.x, z: tt.z, r: 0.45 * tt.s });
+      }
+    }
+  }
+
   // Zones incendiées : au rebuild, la végétation repousse… carbonisée. Passe
   // APRÈS toutes les plantations pour ne pas décaler la consommation du rng
   // (les positions restent identiques, seule la couleur change).
@@ -1170,6 +2112,15 @@ function buildChunk(cx, cz) {
     charify(stumps, cCharTrunk);
     charify(logs, cCharTrunk);
     charify(bales, cCharVeg);
+    // Maisons incendiées : murs noircis, charpente et menuiseries calcinées
+    for (const slot of hByVar) {
+      if (!slot) continue;
+      charify(slot.body, cCharVeg);
+      charify(slot.roof, cCharTrunk);
+      charify(slot.wood, cCharTrunk);
+      charify(slot.glass, cCharTrunk);
+    }
+    charify(fencePanels, cCharTrunk);
   }
   // Feuillage / buissons / cultures : là où ça a brûlé, ils ne repoussent pas →
   // il ne reste que les fûts noirs dressés sur un sol cendré (forêt calcinée).
@@ -1189,6 +2140,16 @@ function buildChunk(cx, cz) {
   addInstances(group, sproutGeo, leafMat, sproutsLive, false, veg);
   addInstances(group, stumpGeo, deadMat, stumps, true, veg);
   addInstances(group, logGeo, deadMat, logs, true, veg);
+  for (let vi = 0; vi < hByVar.length; vi++) {
+    const slot = hByVar[vi];
+    if (!slot) continue;
+    const HV = HOUSE_VARIANTS[vi];
+    addInstances(group, HV.body, houseWallMat, slot.body, true, veg);
+    addInstances(group, HV.roof, houseRoofMat, slot.roof, true, veg);
+    addInstances(group, HV.glass, houseGlassMat, slot.glass, false, veg);
+    addInstances(group, HV.wood, houseWoodMat, slot.wood, false, veg);
+  }
+  addInstances(group, fenceGeo, houseWoodMat, fencePanels, false, veg);
 
   return { group, colliders, ground: mesh, veg, ox: originX, oz: originZ };
 }

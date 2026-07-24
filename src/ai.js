@@ -112,6 +112,249 @@ export function unstick(t, input, dt) {
 
 const STAND = { x: 0, z: 0 }; // point de station réutilisé (zéro alloc)
 
+// Garde de sécurité commune aux IA : trop près des flammes → on s'écarte à
+// l'opposé de la plus proche. Renvoie l'input de fuite, ou null si ça va.
+function fleeInput(t, fire, r) {
+  let nearD2 = Infinity;
+  let nx = 0;
+  let nz = 0;
+  for (const c of fire.active) {
+    const dd = (c.x - t.pos.x) ** 2 + (c.z - t.pos.z) ** 2;
+    if (dd < nearD2) { nearD2 = dd; nx = c.x; nz = c.z; }
+  }
+  if (nearD2 >= r * r) return null;
+  const ax = t.pos.x - nx;
+  const az = t.pos.z - nz;
+  const al = Math.hypot(ax, az) || 1;
+  STAND.x = t.pos.x + (ax / al) * 22;
+  STAND.z = t.pos.z + (az / al) * 22;
+  return seekInput(t, STAND, 0, false);
+}
+
+const TORCH_LEAD = 42; // la ligne de contre-feu se pose ~40 m sous le vent du front
+const TORCH_HALF = 36; // demi-longueur de la ligne
+const BURN_SPEED = 6;  // allure BRIDÉE pendant le dépôt : sinon la ligne est trouée
+
+// Dépose des points RÉGULIÈREMENT espacés (step m) entre le dernier point posé
+// (st.lx, st.lz) et le point courant. Robuste au lag : à bas framerate, le
+// véhicule saute plusieurs mètres en une frame - on REMPLIT le segment au lieu
+// de ne poser qu'un seul point et de laisser un trou que le feu traverse.
+// `place(x, z)` fait l'action (allumage contrôlé, ou creusement). Ne pose
+// jamais deux fois trop près.
+function layAlong(st, curX, curZ, step, place) {
+  let dx = curX - st.lx;
+  let dz = curZ - st.lz;
+  let d = Math.hypot(dx, dz);
+  let guard = 0;
+  while (d >= step && guard++ < 64) {
+    const f = step / d;
+    st.lx += dx * f;
+    st.lz += dz * f;
+    place(st.lx, st.lz);
+    dx = curX - st.lx;
+    dz = curZ - st.lz;
+    d = Math.hypot(dx, dz);
+  }
+}
+
+// Contre-feu autonome du VLHR de la brigade : repère le point du front le
+// plus SOUS LE VENT (là où le feu court), va poser une ligne de brûlage
+// dirigé perpendiculaire au vent ~40 m en avant (fire.igniteControlled tous
+// les ~4 m, comme la torche du joueur), puis se replie et laisse le front
+// mourir dessus avant d'en planifier une autre. État par camion (t._torchAI).
+export function aiTorchStep(t, fire, dt) {
+  const st = t._torchAI || (t._torchAI = {
+    phase: 'idle', ax: 0, az: 0, bx: 0, bz: 0, rx: 0, rz: 0, lx: 0, lz: 0, cool: 0,
+  });
+  st.cool = Math.max(0, st.cool - dt);
+  t.setTorch(st.phase === 'burn');
+  if (fire.info.burning === 0) {
+    st.phase = 'idle';
+    return null;
+  }
+  const flee = fleeInput(t, fire, 13);
+  if (flee) return flee; // la sécurité prime, la ligne attendra
+
+  if (st.phase === 'idle') {
+    if (st.cool > 0) return null; // stationné : le front digère la dernière ligne
+    let best = -Infinity;
+    let bx = fire.info.cx;
+    let bz = fire.info.cz;
+    for (const c of fire.active) {
+      const d = (c.x - fire.info.cx) * fire.windX + (c.z - fire.info.cz) * fire.windZ;
+      if (d > best) { best = d; bx = c.x; bz = c.z; }
+    }
+    const fx = bx + fire.windX * TORCH_LEAD;
+    const fz = bz + fire.windZ * TORCH_LEAD;
+    const px = -fire.windZ;
+    const pz = fire.windX;
+    // Il attaque la ligne par le bout le plus proche de lui
+    const s = (t.pos.x - fx) * px + (t.pos.z - fz) * pz >= 0 ? 1 : -1;
+    st.ax = fx + px * TORCH_HALF * s;
+    st.az = fz + pz * TORCH_HALF * s;
+    st.bx = fx - px * TORCH_HALF * s;
+    st.bz = fz - pz * TORCH_HALF * s;
+    st.phase = 'toA';
+  }
+  if (st.phase === 'toA') {
+    if (Math.hypot(st.ax - t.pos.x, st.az - t.pos.z) < 6) {
+      st.phase = 'burn';
+      // Première goutte tout de suite, sous le véhicule : le fil part d'ici
+      st.lx = t.pos.x - Math.sin(t.heading) * 3.4;
+      st.lz = t.pos.z - Math.cos(t.heading) * 3.4;
+      fire.igniteControlled(st.lx, st.lz);
+    } else {
+      STAND.x = st.ax;
+      STAND.z = st.az;
+      return seekInput(t, STAND, 0, true);
+    }
+  }
+  if (st.phase === 'burn') {
+    // Dépôt CONTINU tous les 4 m entre la dernière goutte et le point courant
+    // (derrière le véhicule). Robuste au lag : le fil ne se troue plus.
+    layAlong(st, t.pos.x - Math.sin(t.heading) * 3.4, t.pos.z - Math.cos(t.heading) * 3.4,
+      4, (x, z) => fire.igniteControlled(x, z));
+    if (Math.hypot(st.bx - t.pos.x, st.bz - t.pos.z) < 5) {
+      // Ligne posée : repli à l'opposé du foyer, long répit
+      const ax = t.pos.x - fire.info.cx;
+      const az = t.pos.z - fire.info.cz;
+      const al = Math.hypot(ax, az) || 1;
+      st.rx = t.pos.x + (ax / al) * 28;
+      st.rz = t.pos.z + (az / al) * 28;
+      st.cool = 50;
+      st.phase = 'retreat';
+    } else {
+      STAND.x = st.bx;
+      STAND.z = st.bz;
+      // Allure bridée : une ligne de brûlage se pose au pas, pas au galop
+      const input = seekInput(t, STAND, 0, false);
+      if (t.speed > BURN_SPEED) input.throttle = Math.min(input.throttle, -0.1);
+      return input;
+    }
+  }
+  if (st.phase === 'retreat') {
+    if (Math.hypot(st.rx - t.pos.x, st.rz - t.pos.z) < 6) {
+      st.phase = 'idle';
+      return null;
+    }
+    STAND.x = st.rx;
+    STAND.z = st.rz;
+    return seekInput(t, STAND, 0, true);
+  }
+  return null;
+}
+
+const TRENCH_LEAD = 26;  // la tranchée se pose ~26 m devant le front qui court
+const TRENCH_HALF = 30;  // demi-longueur de la ligne creusée
+const TRENCH_STEP = 5;   // un coup de lame par cellule de feu (CELL = 5 m)
+
+// Tranchée coupe-feu autonome du VTP de la brigade : creuse (fire.dig) une
+// ligne perpendiculaire au vent, en avant du front le plus sous le vent, pour
+// couper la propagation - puis se replie et laisse le feu buter dessus.
+// C'est l'équivalent « pelle mécanique » de l'aiTorchStep du VLHR. Sans front
+// à couper, il retombe sur la sécurisation des braises (aiSnuffStep).
+export function aiTrenchStep(t, fire, dt) {
+  const st = t._trenchAI || (t._trenchAI = {
+    phase: 'idle', ax: 0, az: 0, bx: 0, bz: 0, rx: 0, rz: 0, lx: 0, lz: 0, last: null, cool: 0,
+  });
+  st.cool = Math.max(0, st.cool - dt);
+  if (fire.info.burning === 0) { st.phase = 'idle'; return aiSnuffStep(t, fire, dt); }
+  const flee = fleeInput(t, fire, 13);
+  if (flee) { st.last = null; return flee; }
+
+  if (st.phase === 'idle') {
+    // Répit fini ? sinon on va sécuriser les braises en attendant
+    if (st.cool > 0) return aiSnuffStep(t, fire, dt);
+    let best = -Infinity;
+    let bx = fire.info.cx;
+    let bz = fire.info.cz;
+    for (const c of fire.active) {
+      const d = (c.x - fire.info.cx) * fire.windX + (c.z - fire.info.cz) * fire.windZ;
+      if (d > best) { best = d; bx = c.x; bz = c.z; }
+    }
+    const fx = bx + fire.windX * TRENCH_LEAD;
+    const fz = bz + fire.windZ * TRENCH_LEAD;
+    const px = -fire.windZ;
+    const pz = fire.windX;
+    const s = (t.pos.x - fx) * px + (t.pos.z - fz) * pz >= 0 ? 1 : -1;
+    st.ax = fx + px * TRENCH_HALF * s;
+    st.az = fz + pz * TRENCH_HALF * s;
+    st.bx = fx - px * TRENCH_HALF * s;
+    st.bz = fz - pz * TRENCH_HALF * s;
+    st.phase = 'toA';
+  }
+  if (st.phase === 'toA') {
+    if (Math.hypot(st.ax - t.pos.x, st.az - t.pos.z) < 6) {
+      st.phase = 'dig';
+      st.lx = t.pos.x;
+      st.lz = t.pos.z;
+      st.last = fire.dig(st.lx, st.lz, null);
+    } else {
+      STAND.x = st.ax;
+      STAND.z = st.az;
+      return seekInput(t, STAND, 0, true);
+    }
+  }
+  if (st.phase === 'dig') {
+    // Creusement CONTINU tous les 5 m (robuste au lag) - le pont diagonal de
+    // fire.dig est maintenu de cellule en cellule via st.last
+    layAlong(st, t.pos.x, t.pos.z, TRENCH_STEP, (x, z) => { st.last = fire.dig(x, z, st.last); });
+    if (Math.hypot(st.bx - t.pos.x, st.bz - t.pos.z) < 5) {
+      const ax = t.pos.x - fire.info.cx;
+      const az = t.pos.z - fire.info.cz;
+      const al = Math.hypot(ax, az) || 1;
+      st.rx = t.pos.x + (ax / al) * 28;
+      st.rz = t.pos.z + (az / al) * 28;
+      st.cool = 45;
+      st.last = null;
+      st.phase = 'retreat';
+    } else {
+      STAND.x = st.bx;
+      STAND.z = st.bz;
+      const input = seekInput(t, STAND, 0, false);
+      if (t.speed > BURN_SPEED) input.throttle = Math.min(input.throttle, -0.1);
+      return input;
+    }
+  }
+  if (st.phase === 'retreat') {
+    if (Math.hypot(st.rx - t.pos.x, st.rz - t.pos.z) < 6) { st.phase = 'idle'; return null; }
+    STAND.x = st.rx;
+    STAND.z = st.rz;
+    return seekInput(t, STAND, 0, true);
+  }
+  return null;
+}
+
+// Sécurisation des braises par le VTP de la brigade : rejoint la cellule
+// brûlée qui couve le plus près et la noie par à-coups (fire.snuffAt, comme
+// l'équipe au sol). Sans braises à traiter, il reste posté.
+export function aiSnuffStep(t, fire, dt) {
+  const st = t._snuffAI || (t._snuffAI = { cool: 0 });
+  st.cool = Math.max(0, st.cool - dt);
+  const flee = fleeInput(t, fire, 14);
+  if (flee) return flee;
+  let best = Infinity;
+  let cx = 0;
+  let cz = 0;
+  let found = false;
+  for (const c of fire.smolder) {
+    if (c.smolder < 4) continue; // presque éteinte : pas la peine de rouler
+    const d2 = (c.x - t.pos.x) ** 2 + (c.z - t.pos.z) ** 2;
+    if (d2 < best) { best = d2; cx = c.x; cz = c.z; found = true; }
+  }
+  if (!found) return null;
+  if (best > 8 * 8) {
+    STAND.x = cx;
+    STAND.z = cz;
+    return seekInput(t, STAND, 0, true);
+  }
+  if (st.cool === 0) {
+    st.cool = 1.4;
+    fire.snuffAt(cx, cz, 7);
+  }
+  return { throttle: t.speed > 0.6 ? -0.5 : 0, steer: 0, handbrake: false };
+}
+
 // Cerveau pompier : choisit une cellule en feu (réservée via cell.claim pour
 // que deux camions n'arrosent pas la même), se met en station à ~26 m et ouvre
 // la lance via aiWater/aiHasWater/aiLance - la visée balistique est faite par
