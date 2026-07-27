@@ -17,7 +17,9 @@ const BODY_R = 0.42;       // rayon du gabarit, pour les collisions de décor
 // --- Tuyau -----------------------------------------------------------------
 export const HOSE_LEN = 32;    // longueur déroulée (m) = rayon d'action
 const NODES = 44;              // nœuds de la corde
-const SEG = HOSE_LEN / (NODES - 1);
+const SEG_MAX = HOSE_LEN / (NODES - 1);
+const HOSE_MIN = 3.5;   // longueur minimale hors du dévidoir
+const HOSE_SLACK = 1.14; // mou : le tuyau ne tire jamais à la corde
 const GRAV = 14;               // gravité de la corde (un peu molle : c'est lourd et mou)
 const DAMP = 0.86;             // amortissement Verlet (le tuyau ne rebondit pas)
 const RELAX = 6;               // passes de relaxation des contraintes par image
@@ -56,6 +58,8 @@ class Hose {
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
     scene.add(this.mesh);
+    this.len = HOSE_MIN;   // longueur DÉVIDÉE (elle grandit quand on s'éloigne)
+    this.seg = HOSE_MIN / (NODES - 1);
     this._t = new THREE.Vector3();
     this._n = new THREE.Vector3();
     this._b = new THREE.Vector3();
@@ -66,8 +70,16 @@ class Hose {
   // la vanne), puis file vers la lance. Sans ça, si le porteur est juste
   // devant la face arrière, les deux ancres se confondent et le tuyau se
   // tasse en épingle verticale contre la carrosserie.
+  // Longueur à dévider pour un écart donné : de quoi rejoindre le porteur
+  // avec du mou, jamais plus que la longueur totale du tuyau.
+  _want(span) {
+    return Math.min(HOSE_LEN, Math.max(HOSE_MIN, span * HOSE_SLACK + 1.4));
+  }
+
   reset(a, b, dir) {
-    const stub = a.clone().addScaledVector(dir, SEG);
+    this.len = this._want(a.distanceTo(b));
+    this.seg = this.len / (NODES - 1);
+    const stub = a.clone().addScaledVector(dir, this.seg);
     for (let i = 0; i < NODES; i++) {
       if (i === 0) this.p[i].copy(a);
       else {
@@ -82,7 +94,13 @@ class Hose {
   // a = raccord du camion, b = raccord de la lance : les deux bouts sont
   // ÉPINGLÉS, tout le reste pend et traîne.
   update(dt, a, b, dir) {
-    const h = Math.min(dt, 1 / 30); // pas borné : un gros lag ne fait pas exploser la corde
+    const h = Math.min(dt, 1 / 30);
+    // Le tuyau SE DÉVIDE : sa longueur sortie suit l'écart au porteur. Garder
+    // 32 m dehors en permanence entassait les 44 nœuds sur deux mètres et la
+    // corde se repliait en angles droits - un tube rigide, pas un tuyau.
+    const want = this._want(a.distanceTo(b));
+    this.len += (want - this.len) * Math.min(1, dt * 2.2);
+    this.seg = this.len / (NODES - 1); // pas borné : un gros lag ne fait pas exploser la corde
     for (let i = 0; i < NODES; i++) {
       const p = this.p[i], o = this.o[i];
       const vx = (p.x - o.x) * DAMP, vy = (p.y - o.y) * DAMP, vz = (p.z - o.z) * DAMP;
@@ -94,7 +112,7 @@ class Hose {
     // à la face arrière, comme un vrai raccord, au lieu de repartir n'importe
     // comment dès le premier centimètre.
     this.p[0].copy(a);
-    this.p[1].copy(a).addScaledVector(dir, SEG);
+    this.p[1].copy(a).addScaledVector(dir, this.seg);
     this.p[NODES - 1].copy(b);
     for (let k = 0; k < RELAX; k++) {
       // Plaquage au sol D'ABORD, contraintes ENSUITE : dans l'autre ordre, le
@@ -110,14 +128,29 @@ class Hose {
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
         // Corde INEXTENSIBLE mais pas rigide : elle peut se tasser (mou au
         // sol), jamais s'allonger. D'où la correction à sens unique.
-        if (d <= SEG) continue;
-        const c = (d - SEG) / d * 0.5;
+        if (d <= this.seg) continue;
+        const c = (d - this.seg) / d * 0.5;
         const ox = dx * c, oy = dy * c, oz = dz * c;
         if (i > 1) { p.x += ox; p.y += oy; p.z += oz; }
         if (i + 1 < NODES - 1) { q.x -= ox; q.y -= oy; q.z -= oz; }
       }
+      // RIGIDITÉ DE FLEXION : on impose un écartement minimal entre les nœuds
+      // i-1 et i+1, ce qui borne l'angle de pliure. Sans elle, la corde se
+      // repliait complètement sur elle-même (jusqu'à 174°) et se lisait comme
+      // un tube cassé, pas comme un tuyau. 1,6 × la maille ≈ 73° au plus.
+      const minSpan = this.seg * 1.6;
+      for (let i = 1; i < NODES - 1; i++) {
+        const p = this.p[i - 1], q = this.p[i + 1];
+        const dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
+        if (d >= minSpan) continue;
+        const c = (minSpan - d) / d * 0.25; // doux : la corde reste souple
+        const ox = dx * c, oy = dy * c, oz = dz * c;
+        if (i - 1 > 1) { p.x -= ox; p.y -= oy; p.z -= oz; }
+        if (i + 1 < NODES - 1) { q.x += ox; q.y += oy; q.z += oz; }
+      }
       this.p[0].copy(a);
-      this.p[1].copy(a).addScaledVector(dir, SEG);
+      this.p[1].copy(a).addScaledVector(dir, this.seg);
       this.p[NODES - 1].copy(b);
     }
     this._skin();
