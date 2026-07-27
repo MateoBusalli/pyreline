@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {
   heightAt, roadDist, forestDensity, mountainness, farmness,
-  WATER_LEVEL, TRAIL_HALF, setScorchSource,
+  WATER_LEVEL, TRAIL_HALF, setScorchSource, lakeBlocks,
 } from './terrain.js';
 import { SimplexNoise } from './noise.js';
 
@@ -472,7 +472,11 @@ export class FireSystem {
 
   // Combustible 0..1, lu dans les biomes : rien à stocker, rien à pré-peindre
   _fuelAt(x, z, h) {
-    if (h <= WATER_LEVEL + 0.4) return 0;                 // lacs et rivières
+    if (h <= WATER_LEVEL + 0.4) return 0;                 // fonds noyés du monde
+    // Lacs : leur plan d'eau a sa PROPRE altitude, souvent bien au-dessus de
+    // WATER_LEVEL - le test de hauteur ci-dessus ne les voit pas. La grève
+    // mouillée ne brûle pas non plus : un lac est un vrai coupe-feu.
+    if (lakeBlocks(x, z, 1.05)) return 0;
     if (roadDist(x, z) < TRAIL_HALF + 1.2) return 0;      // la piste = pare-feu
     const m = mountainness(x, z);
     let fuel = 0.3 + forestDensity(x, z) * 0.7;           // herbe partout, futaie au max

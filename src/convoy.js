@@ -11,6 +11,10 @@ import { wrapAngle, seekInput, avoidObstacles, firefightStep, aiTorchStep, aiTre
 const GAP = 13.5;          // espacement le long du rail (m)
 const CRUMB_STEP = 0.75;   // une miette tous les 75 cm parcourus
 const TRAIL_LEN = 100;     // longueur de rail conservée (m)
+// Au-delà, le renfort est considéré comme décroché et remis en station : le
+// rail ne fait que TRAIL_LEN mètres, un camion plus loin que ça n'a
+// PHYSIQUEMENT plus de trace à suivre.
+const RECALL_DIST = TRAIL_LEN * 0.85;
 
 class Trail {
   constructor() {
@@ -35,6 +39,26 @@ class Trail {
       this.pts.push({ x: leader.pos.x, z: leader.pos.z });
       if (this.pts.length > Math.ceil(TRAIL_LEN / CRUMB_STEP) + 4) this.pts.shift();
     }
+  }
+
+  // Point du rail le PLUS PROCHE de (x, z). Sert à ramener un renfort qui a
+  // dérivé : viser un point d'avance suffit en ligne droite, mais en lacet ça
+  // coupe le virage et le camion finit sur le bas-côté puis dans le talus.
+  nearest(x, z, out) {
+    let bd = Infinity;
+    out.x = x; out.z = z;
+    for (let i = 0; i < this.pts.length - 1; i++) {
+      const a = this.pts[i], b = this.pts[i + 1];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const l2 = dx * dx + dz * dz;
+      if (l2 < 1e-9) continue;
+      let u = ((x - a.x) * dx + (z - a.z) * dz) / l2;
+      u = u < 0 ? 0 : u > 1 ? 1 : u;
+      const px = a.x + dx * u, pz = a.z + dz * u;
+      const d = (x - px) * (x - px) + (z - pz) * (z - pz);
+      if (d < bd) { bd = d; out.x = px; out.z = pz; }
+    }
+    return out;
   }
 
   // Point à `back` mètres en arrière le long du rail, en partant du leader
@@ -72,13 +96,20 @@ export class Convoy {
     // ccf = lance · pickup = contre-feu · vtp = tranchée · ambu = suit sans agir
     this.models = ['ccf', 'ccf'];
     this.trail = new Trail();
-    this.fire = null; // branché par main.js : nécessaire au mode autonome (X)
+    this.fire = null;  // branché par main.js : nécessaire au mode autonome (X)
+    this.onPoof = null; // branché par main.js : pouf de poussière (DustSystem)
     this._target = { x: 0, z: 0 };
     this._look = { x: 0, z: 0 };
+    this._look2 = { x: 0, z: 0 }; // second point d'avance : mesure la courbure
+    this._near = { x: 0, z: 0 };  // point du rail le plus proche : écart latéral
   }
 
   _makeTruck(model = 'ccf') {
     const t = new Car(this.scene, model);
+    // Pouf de poussière à l'arrivée, au départ et au changement de modèle.
+    // Branché ICI et pas dans main.js : les camions du convoi sont créés à la
+    // demande, un branchement fait une fois pour toutes en raterait la moitié.
+    t.onTransform = () => { if (this.onPoof) this.onPoof(t.pos.x, t.pos.z); };
     t.topSpeedMul = 1.12;
     t.spotEnabled = true; // les escortes du joueur ont de vrais phares la nuit
     t.ghost = true; // traverse les obstacles (les évite via avoidObstacles, sans jamais se coincer)
@@ -154,8 +185,12 @@ export class Convoy {
     }
     for (const t of this.pool) {
       const on = this.active && this.trucks.includes(t);
-      t.mesh.visible = on;
       t.parked = !on;
+      // Départ ANIMÉ : au lieu de s'effacer d'un coup, le camion s'écrase au
+      // sol dans un pouf de poussière (exactement l'inverse de son arrivée).
+      // reform() rallume et fait rebondir ceux qui restent.
+      if (!on && t.mesh.visible) t.popOut();
+      else if (!on) t.mesh.visible = false;
     }
     if (this.active) this.reform(leader);
   }
@@ -167,6 +202,7 @@ export class Convoy {
     this.trucks.forEach((t, i) => {
       this.trail.pointBehind(leader, GAP * (i + 1), this._target);
       t.placeAt(this._target.x, this._target.z, leader.heading);
+      t.popIn(); // même rebond que le changement de véhicule : ils JAILLISSENT
       t.setBeacons(leader.beaconsOn);
       t.aiMode = 'follow';
       t.aiHasWater = false;
@@ -238,10 +274,29 @@ export class Convoy {
   }
 
   update(dt, leader, terrain) {
+    // Les camions qui S'EFFACENT sont déjà hors convoi : plus personne ne les
+    // met à jour, donc leur écrasement se figerait au premier tour. On fait
+    // avancer leur seule animation, convoi éteint ou non.
+    for (const t of this.pool) {
+      if (t._swap && (!this.active || !this.trucks.includes(t))) t.stepSwap(dt);
+    }
     if (!this.active) return;
     this.trail.record(leader);
     for (let i = 0; i < this.trucks.length; i++) {
       const t = this.trucks[i];
+      // DÉCROCHAGE : un renfort qui a perdu le rail (talus, sortie de route,
+      // joueur qui file) ne rattrape jamais - le rail ne fait que TRAIL_LEN
+      // mètres, au-delà il n'a plus rien à suivre et part en roue libre. On le
+      // remet en station, avec le même rebond qu'à l'arrivée. Les renforts en
+      // mission commandée ou en pompier autonome sont exemptés : eux SONT
+      // censés s'éloigner.
+      if (t.aiMode === 'follow' && !t.aiAuto
+          && Math.hypot(leader.pos.x - t.pos.x, leader.pos.z - t.pos.z) > RECALL_DIST) {
+        this.trail.pointBehind(leader, GAP * (i + 1), this._target);
+        t.placeAt(this._target.x, this._target.z, leader.heading);
+        t.popIn();
+        t.setBeacons(leader.beaconsOn);
+      }
       let input = null;
       // Mode autonome : intervient sur le feu dans un rayon de 70 m autour du
       // joueur (il reste proche), sinon retombe dans le suivi normal. Le métier
@@ -270,16 +325,36 @@ export class Convoy {
         this.trail.pointBehind(leader, back, this._target);
         input = seekInput(t, this._target, leader.speed, false);
         // …mais le BRAQUAGE vise un point un peu en avant sur le rail
-        // (anticipation anti-zigzag) sans jamais raccourcir l'écart de suivi
-        const look = Math.min(8, 2 + t.speed * 0.4);
+        // (anticipation anti-zigzag) sans jamais raccourcir l'écart de suivi.
+        // COURBURE DU RAIL : on mesure l'angle entre les deux tronçons qui
+        // encadrent le point d'avance et on RACCOURCIT l'avance dans les
+        // lacets. Une avance longue tenue en épingle fait couper le virage :
+        // le camion part à l'intérieur, mord le bas-côté et grimpe le talus -
+        // c'est là qu'on le retrouvait à rouler hors route en montagne.
+        const look0 = Math.min(8, 2 + t.speed * 0.4);
+        this.trail.pointBehind(leader, Math.max(2, back - look0), this._look);
+        this.trail.pointBehind(leader, Math.max(1, back - look0 * 2), this._look2);
+        const h1 = Math.atan2(this._look.x - this._target.x, this._look.z - this._target.z);
+        const h2 = Math.atan2(this._look2.x - this._look.x, this._look2.z - this._look.z);
+        const bend = Math.abs(wrapAngle(h2 - h1));
+        const look = look0 * (1 - Math.min(0.65, bend * 0.9));
         this.trail.pointBehind(leader, Math.max(2, back - look), this._look);
-        const dhL = wrapAngle(Math.atan2(this._look.x - t.pos.x, this._look.z - t.pos.z) - t.heading);
+        // ÉCART LATÉRAL : plus le camion s'est éloigné du rail, plus la cible
+        // est ramenée vers le point le plus proche de la trace. Il revient donc
+        // SUR la trajectoire du leader au lieu de la rejoindre en diagonale.
+        this.trail.nearest(t.pos.x, t.pos.z, this._near);
+        const off = Math.hypot(t.pos.x - this._near.x, t.pos.z - this._near.z);
+        const w = Math.min(0.85, off / 6.5);
+        const aimX = this._look.x + (this._near.x - this._look.x) * w;
+        const aimZ = this._look.z + (this._near.z - this._look.z) * w;
+        const dhL = wrapAngle(Math.atan2(aimX - t.pos.x, aimZ - t.pos.z) - t.heading);
         const gain = 2.2 / (1 + t.speed * 0.09);
         input.steer = Math.max(-1, Math.min(1, dhL * gain));
         // Virage serré (lacets, chemins étroits) : on lève le pied - les
-        // sorties de route venaient surtout de la vitesse en courbe
-        if (Math.abs(input.steer) > 0.55 && t.speed > 11) {
-          input.throttle = Math.min(input.throttle, 0.3);
+        // sorties de route venaient surtout de la vitesse en courbe. On se fie
+        // aussi à la courbure du rail, connue AVANT que le braquage n'arrive.
+        if ((Math.abs(input.steer) > 0.55 || bend > 0.22) && t.speed > 10) {
+          input.throttle = Math.min(input.throttle, 0.28);
         }
         // Tenue d'écart avec le véhicule DEVANT (leader pour le 1er, renfort
         // i-1 sinon) : on se contente de LEVER LE PIED puis de freiner en

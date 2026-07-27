@@ -36,7 +36,7 @@ const MOUND_MAX = 600; // tas de terre en ring buffer (les plus vieux sont recyc
 // courtes mais visibles, gros casque rouge proportionné, masque à visière
 // bulle + bonbonne jaune dans le dos (pas réglementaire en feux de forêt,
 // mais on assume le style jouet), PELLE dans la main droite.
-function buildTrooper() {
+export function buildTrooper(kind = 'shovel') {
   const g = new THREE.Group();
   const part = (geo, mat, x, y, z, parent = g, shadow = true) => {
     const m = new THREE.Mesh(geo, mat);
@@ -127,6 +127,45 @@ function buildTrooper() {
     g.add(shoulder);
     arms.push(shoulder);
   }
+  // LANCE À MAIN : robinet à levier + jet réglable, tenue à deux mains. Le
+  // repère `nozzle` marque le bout de la buse, d'où part l'eau (+Y = axe du
+  // jet, comme le manche de la pelle qu'elle remplace).
+  let nozzle = null;
+  if (kind === 'lance') {
+    const lance = new THREE.Group();
+    lance.position.set(0.02, -0.34, 0.12);
+    lance.rotation.x = -1.15;           // pointée vers l'avant, pas vers le sol
+    arms[1].add(lance);
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.44, 8), STEEL);
+    tube.position.y = -0.22;
+    tube.castShadow = true;
+    lance.add(tube);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.026, 0.22, 8), RED);
+    head.position.y = -0.55;
+    head.castShadow = true;
+    lance.add(head);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.011, 6, 10), STEEL);
+    ring.position.y = -0.64;
+    ring.rotation.x = Math.PI / 2;
+    lance.add(ring);
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.16, 0.03), RED);
+    lever.position.set(0.045, -0.12, 0);
+    lever.rotation.z = -0.3;
+    lance.add(lever);
+    // Raccord d'où sort le tuyau, derrière le poing
+    const coupling = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.07, 8), STEEL);
+    coupling.position.y = 0.05;
+    lance.add(coupling);
+    nozzle = new THREE.Object3D();
+    nozzle.position.y = -0.7;
+    lance.add(nozzle);
+    // Raccord d'attache du tuyau, en repère monde via getWorldPosition
+    const hoseEnd = new THREE.Object3D();
+    hoseEnd.position.y = 0.09;
+    lance.add(hoseEnd);
+    g.visible = false;
+    return { g, legs, arms, nozzle, hoseEnd };
+  }
   // PELLE de sapeur dans la main droite : manche bois épais, poignée en D
   // au-dessus du poing, douille conique et LAME DE BÊCHE pointue (profil
   // extrudé) légèrement en cuillère - un vrai outil, pas un bâton à palette
@@ -167,7 +206,7 @@ function buildTrooper() {
   }
 
   g.visible = false;
-  return { g, legs, arms };
+  return { g, legs, arms, nozzle, hoseEnd: null };
 }
 
 // Position monde de la porte coulissante du VTP (flanc gauche), avec un

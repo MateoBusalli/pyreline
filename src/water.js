@@ -103,6 +103,7 @@ export class WaterSystem {
     this.nChunks = 0;
 
     this.emitCarry = 0;
+    this.scoopCarry = 0; // reliquat de débit de la gerbe d'écrémage
     this.bombCarry = 0;
     this.chunkCarry = 0;
     // Caches de hauteur de terrain, rafraîchis en ALTERNANCE (une goutte sur
@@ -133,6 +134,28 @@ export class WaterSystem {
     this.dsz[i] = scale;
     this.dType[i] = type;
     this.dgy[i] = -1e9; // sol inconnu : échantillonné au premier tour de cache
+  }
+
+  // Gerbe d'écrémage : le sillon blanc qu'un Canadair arrache au plan d'eau
+  // quand il écope, écharpes d'embruns projetées vers l'arrière et sur les
+  // côtés. Gouttes de TYPE 1 (rejaillissement) : purement visuelles, elles
+  // n'humidifient rien et ne relancent pas d'impact - c'est de l'eau qui
+  // retombe dans son lac, pas de l'eau larguée sur un feu.
+  emitScoop(x, wy, z, dx, dz, speed, dt) {
+    this.scoopCarry += dt * 240;
+    const nx = -dz, nz = dx; // normale horizontale à la trajectoire
+    while (this.scoopCarry >= 1) {
+      this.scoopCarry -= 1;
+      const side = (Math.random() - 0.5) * 3.4;
+      const back = 0.2 + Math.random() * 0.35;
+      this._spawnDrop(
+        x + nx * side, wy + 0.1, z + nz * side,
+        -dx * speed * back + nx * side * 1.6,
+        3.0 + Math.random() * 5.5,
+        -dz * speed * back + nz * side * 1.6,
+        0.45 + Math.random() * 0.45, 0.5 + Math.random() * 0.55, 1
+      );
+    }
   }
 
   // Émission continue depuis le bout de buse, dans la direction du canon.

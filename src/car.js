@@ -116,6 +116,15 @@ function sharedChevronMat() {
   return _chevronShared;
 }
 
+// HORLOGE DE SIGNALISATION, partagée par TOUS les véhicules. Elle était prise
+// sur le `_time` de chaque camion : or les renforts ne sont pas mis à jour tant
+// que le convoi est rangé, leur horloge prenait donc du retard et ne le
+// rattrapait jamais - gyros et rampes flashaient chacun dans son coin. Avec une
+// horloge unique, l'unité clignote comme un seul homme. Avancée une fois par
+// image depuis main.js.
+let beaconT = 0;
+export function updateBeaconClock(dt) { beaconT += dt; }
+
 // Matériaux de signalisation (gyros, lightbar, LEDs) : créés PAR véhicule,
 // chaque unité anime ses propres intensités. Lentilles opaques givrées -
 // l'animation vient du capot entier qui s'illumine, pas de LEDs visibles.
@@ -214,7 +223,12 @@ function buildMonitor({ red, yellow, black, dark }) {
   pitchG.add(tube);
   part(cylZ(0.065, 0.05, 12), black, 0.1, 0.11, 0.25, [-0.53, 0, 0], pitchG); // bague déflecteur
   part(cylZ(0.052, 0.14, 12), black, 0.1, 0.17, 0.35, [-0.53, 0, 0], pitchG); // buse noire
-  part(cylX(0.045, 0.024, 10), black, 0.17, 0.01, -0.1, null, pitchG);        // petit volant
+  // Volant d'élévation, calé contre le fût comme celui d'azimut l'est contre
+  // la colonne. Il était posé à x = 0,17 : soit AU CENTRE de la boucle, hors
+  // d'atteinte du tube (dont le rayon extérieur plafonne à 0,15) - un disque
+  // noir qui flottait tout seul à côté de la lance.
+  part(cylX(0.014, 0.05, 8), black, 0.055, 0.01, 0, null, pitchG);            // moyeu
+  part(cylX(0.045, 0.024, 10), black, 0.075, 0.01, 0, null, pitchG);          // petit volant
   // Bout de buse : d'ici part l'eau, +Z aligné sur le jet
   const tip = new THREE.Object3D();
   tip.position.set(0.1, 0.205, 0.41);
@@ -2058,6 +2072,24 @@ export class Car {
     this._swap = { phase: 'out', t: 0, target: model };
   }
 
+  // Apparition : SECONDE moitié seulement de l'animation de transformation -
+  // le camion jaillit du sol avec le même rebond élastique, sans l'écrasement
+  // préalable (il n'y avait rien à écraser). Sert aux renforts qui arrivent et
+  // à ceux qu'on rappelle quand ils ont décroché.
+  popIn() {
+    this._swap = { phase: 'in', t: 0, target: this.model };
+    this.mesh.scale.set(1.35, 0.02, 1.35);
+    this.mesh.visible = true;
+    if (this.onTransform) this.onTransform(); // pouf de poussière à l'arrivée
+  }
+
+  // Disparition : l'inverse exact - le camion s'écrase au sol dans un pouf de
+  // poussière qui couvre l'effacement du mesh. `done` est appelé au bout.
+  popOut(done) {
+    if (!this.mesh.visible) { if (done) done(); return; }
+    this._swap = { phase: 'out', t: 0, target: this.model, vanish: true, done };
+  }
+
   // Force l'état des gyrophares (synchro du convoi sur le camion de tête)
   setBeacons(on) {
     if (this.beaconsOn !== on) this.toggleBeacons();
@@ -2307,7 +2339,14 @@ export class Car {
     // Signalisation : gyros arrière en rotation horaire, lightbar + LEDs en
     // double-flash alterné gauche/droite
     if (this.beaconsOn) {
-      for (const r of this.beacons.rotors) r.rotation.y -= 17 * dt;
+      // Angle ABSOLU (et non incrémental) : deux véhicules réveillés à des
+      // moments différents restent malgré tout en phase. Le décalage d'origine
+      // de chaque rotor (faisceaux en opposition) est mémorisé au premier tour.
+      const rot = -17 * beaconT;
+      for (const r of this.beacons.rotors) {
+        if (r._phase === undefined) r._phase = r.rotation.y;
+        r.rotation.y = r._phase + rot;
+      }
       // Effet de balayage des gyros rotatifs (CCF/pick-up/VTP) : le dôme et le
       // miroir s'embrasent au passage du faisceau. L'ambulance n'a pas de gyro
       // (rampes seulement) → tableau rotors vide, on saute ce bloc.
@@ -2316,8 +2355,7 @@ export class Car {
         this.beacons.domeMat.emissiveIntensity = 0.5 + sweep * 3.2;
         this.beacons.rotorMat.emissiveIntensity = 3.0 + sweep * 3.5;
       }
-      const t = this._time;
-      const phase = (t * 2.1) % 1;
+      const phase = (beaconT * 2.1) % 1;
       // Chaque côté remplit sa demi-période : 2 flashs collés, puis l'autre
       // côté enchaîne immédiatement - aucun temps mort dans le cycle.
       const dbl = (p) => (p < 0.21 || (p >= 0.27 && p < 0.5)) ? 5 : 0;
@@ -2413,37 +2451,52 @@ export class Car {
       }
     }
 
-    // --- Transformation de véhicule (roue Tab) : squash → swap → rebond ---
-    // La caisse s'aplatit au sol en s'élargissant (cartoon), le mesh est
-    // remplacé au fond de l'écrasement (masqué par le pouf de poussière),
-    // puis le nouveau modèle repousse avec un léger dépassement élastique.
-    if (this._swap) {
-      const sw = this._swap;
-      sw.t += dt;
-      const OUT = 0.16, IN = 0.34;
-      if (sw.phase === 'out') {
-        const k = Math.min(1, sw.t / OUT);
-        const e = k * k; // ease-in : ça tombe de plus en plus vite
-        this.mesh.scale.set(1 + 0.35 * e, Math.max(0.02, 1 - e), 1 + 0.35 * e);
-        if (k >= 1) {
-          const squashed = this.mesh.scale.clone();
-          this.setModel(sw.target);     // peut être un no-op si cible = modèle courant
-          this.mesh.scale.copy(squashed);
-          this.mesh.position.copy(this.pos);
-          if (this.onTransform) this.onTransform();
-          sw.phase = 'in';
-          sw.t = 0;
-        }
-      } else {
-        const k = Math.min(1, sw.t / IN);
-        // easeOutBack : dépasse un peu la taille finale puis se pose
-        const c1 = 1.70158, c3 = c1 + 1;
-        const e = 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2);
-        this.mesh.scale.set(1 + 0.35 * (1 - e), Math.max(0.02, e), 1 + 0.35 * (1 - e));
-        if (k >= 1) {
+    this.stepSwap(dt);
+  }
+
+  // --- Transformation de véhicule (roue Tab) : squash → swap → rebond ---
+  // La caisse s'aplatit au sol en s'élargissant (cartoon), le mesh est
+  // remplacé au fond de l'écrasement (masqué par le pouf de poussière),
+  // puis le nouveau modèle repousse avec un léger dépassement élastique.
+  // MÉTHODE À PART, appelable hors du cycle de mise à jour : un camion qui
+  // DISPARAÎT est aussitôt sorti du convoi et n'est donc plus mis à jour -
+  // son animation se figerait au premier tour.
+  stepSwap(dt) {
+    if (!this._swap) return;
+    const sw = this._swap;
+    sw.t += dt;
+    const OUT = 0.16, IN = 0.34;
+    if (sw.phase === 'out') {
+      const k = Math.min(1, sw.t / OUT);
+      const e = k * k; // ease-in : ça tombe de plus en plus vite
+      this.mesh.scale.set(1 + 0.35 * e, Math.max(0.02, 1 - e), 1 + 0.35 * e);
+      if (k >= 1) {
+        if (this.onTransform) this.onTransform();
+        if (sw.vanish) {
+          // Disparition : on s'arrête au fond de l'écrasement, le pouf de
+          // poussière couvre l'effacement du mesh.
+          this.mesh.visible = false;
           this.mesh.scale.set(1, 1, 1);
           this._swap = null;
+          if (sw.done) sw.done();
+          return;
         }
+        const squashed = this.mesh.scale.clone();
+        this.setModel(sw.target);     // peut être un no-op si cible = modèle courant
+        this.mesh.scale.copy(squashed);
+        this.mesh.position.copy(this.pos);
+        sw.phase = 'in';
+        sw.t = 0;
+      }
+    } else {
+      const k = Math.min(1, sw.t / IN);
+      // easeOutBack : dépasse un peu la taille finale puis se pose
+      const c1 = 1.70158, c3 = c1 + 1;
+      const e = 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2);
+      this.mesh.scale.set(1 + 0.35 * (1 - e), Math.max(0.02, e), 1 + 0.35 * (1 - e));
+      if (k >= 1) {
+        this.mesh.scale.set(1, 1, 1);
+        this._swap = null;
       }
     }
   }

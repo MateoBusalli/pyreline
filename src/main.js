@@ -5,11 +5,12 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX } from './terrain.js';
-import { Car, setNightLights } from './car.js';
+import { ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX, setEdgeFade } from './terrain.js';
+import { Car, setNightLights, updateBeaconClock } from './car.js';
 import { Convoy } from './convoy.js';
 import { WaterSystem, jetElevation } from './water.js';
-import { Canadair, DropMarker } from './canadair.js';
+import { Firefighter, HOSE_LEN } from './onfoot.js';
+import { Canadair, DropMarker, LakeScooper } from './canadair.js';
 import { TrackSystem, DustSystem } from './tracks.js';
 import { FireSystem } from './fire.js';
 import { Brigade } from './brigade.js';
@@ -114,6 +115,7 @@ sun.shadow.bias = -0.0004;
 // casquettes) posaient des taches d'ombre floues sur leurs propres flancs
 sun.shadow.normalBias = 1.35;
 scene.add(sun, sun.target);
+
 // Remplissage d'ambiance généreux : ciel bleu doux dessus, rebond vert tendre
 // dessous → les ombres restent claires et colorées, jamais noires (look Tiny Glade)
 const hemi = new THREE.HemisphereLight('#dcefff', '#9ab86a', 1.7);
@@ -150,6 +152,119 @@ const clouds = new THREE.InstancedMesh(
 );
 scene.add(clouds);
 const cloudDummy = new THREE.Object3D();
+
+// --- Banc de nuages du bord de carte (vue tactique) -------------------------
+// Dézoomé, le terrain chargé s'arrête net sur un escalier de chunks posé
+// contre le vide. On le NOIE sous une mer de nuages, calée sur la LISIÈRE DES
+// CHUNKS (pas sur la caméra : celle-ci se déplace au panoramique alors que le
+// terrain reste chargé autour du camion, et le banc partait au milieu du
+// paysage). Les blobs CHEVAUCHENT la lisière - ils mordent sur les derniers
+// chunks et débordent au-delà : c'est la seule façon de masquer la découpe.
+// Posés dessous, ils laissaient l'escalier de chunks parfaitement net et se
+// contentaient de meubler le vide derrière.
+//
+// Même facture que les nuages du ciel juste au-dessus : des blobs INSTANCIÉS
+// OPAQUES. Une nappe translucide à shader maison ne se dessinait pas du tout
+// ici, et de toute façon des volumes rendent mieux « la mer de nuages » qu'un
+// anneau plat.
+const EDGE_PUFFS = 420;
+const edgeDefs = [];
+for (let i = 0; i < EDGE_PUFFS; i++) {
+  // Angle tiré par BANDE et non sur l'index global : avec `band = i % 4`, les
+  // blobs de rideau sortaient par paires serrées séparées d'un intervalle
+  // régulier, et cet intervalle laissait passer la découpe. Les deux bandes du
+  // rideau sont décalées d'un demi-cran l'une par rapport à l'autre : leur
+  // union est parfaitement régulière.
+  const perBand = EDGE_PUFFS / 4;
+  const slot = Math.floor(i / 4);
+  const a = ((slot + (i % 2) * 0.5) / perBand) * Math.PI * 2 + (cloudRng() - 0.5) * 0.02;
+  // Trois couronnes de profondeur : le banc a une épaisseur, pas un bord net
+  // DEUX bandes sur quatre forment le RIDEAU, calées juste en deçà et juste
+  // au-delà de la découpe, avec un jitter serré : c'est ce qui garantit qu'il
+  // n'y a pas de trou. Les deux autres descendent vers l'horizon et donnent
+  // la mer. Réparties sur cinq bandes larges, trop peu de blobs chevauchaient
+  // réellement la coupure et l'escalier ressortait par endroits.
+  const band = i % 4;
+  const curtain = band < 2;
+  const f = [0.99, 1.055, 1.35, 1.80][band] + (cloudRng() - 0.5) * (curtain ? 0.03 : 0.10);
+  edgeDefs.push({
+    a, f,
+    dy: [7, 4, -3, -11][band] + (cloudRng() - 0.5) * (curtain ? 3 : 7),
+    // Beaucoup de PETITS blobs plutôt que quelques gros : un icosaèdre de
+    // 50 m se lit comme un hexagone plat, pas comme un nuage.
+    sx: 12 + cloudRng() * 16,
+    sy: (curtain ? 9 : 7) + cloudRng() * 7,
+    sz: 12 + cloudRng() * 16,
+    spin: (cloudRng() - 0.5) * 0.05,
+  });
+}
+const edgeClouds = new THREE.InstancedMesh(
+  new THREE.IcosahedronGeometry(1, 0),
+  new THREE.MeshStandardMaterial({
+    color: '#ffffff', flatShading: true,
+    emissive: '#e3eef6', emissiveIntensity: 0.5,
+  }),
+  EDGE_PUFFS
+);
+edgeClouds.frustumCulled = false;
+edgeClouds.visible = false;
+scene.add(edgeClouds);
+
+const cloudArea = { x: 0, z: 0, r: 1 };
+
+// Le panoramique de la vue tactique reste DANS la zone chargée : au-delà, on
+// ne regarde plus que du vide bordé de nuages. La marge se resserre à mesure
+// qu'on dézoome, puisque le champ visible s'élargit - plein dézoom, on voit
+// déjà tout, il n'y a plus rien à aller chercher.
+function clampCmdPan() {
+  const r = cloudArea.r || 480;
+  const max = Math.max(120, r * 1.05 - cmdAlt * 0.75);
+  const d = Math.hypot(cmdPanX, cmdPanZ);
+  if (d > max) { cmdPanX = cmdPanX / d * max; cmdPanZ = cmdPanZ / d * max; }
+}
+
+const EDGE_DIRS = EDGE_PUFFS / 4;          // une direction par cran du rideau
+const edgeR = new Float32Array(EDGE_DIRS);
+let edgeAge = 1e9;
+
+function updateCloudBank(dt, t) {
+  edgeClouds.visible = commandMode;
+  if (!commandMode) return;
+  terrain.loadedArea(cloudArea);
+  // Profil de lisière rafraîchi 3 fois par seconde : il ne change qu'au
+  // franchissement d'un chunk, inutile d'y passer chaque image.
+  edgeAge += dt;
+  if (edgeAge > 0.33) {
+    terrain.edgeProfile(edgeR, EDGE_DIRS);
+    edgeAge = 0;
+    // FONDU DU SOL : le terrain se dissout dans la couleur d'horizon sur ses
+    // derniers mètres. Sans lui, les nuages ne font que SOULIGNER une arête
+    // nette au lieu de la masquer. Bornes prises sur le profil réel : on
+    // commence à voiler un peu avant le cran le plus court, et c'est fondu à
+    // blanc au-delà du plus long - donc coins ET arêtes, sans exception.
+    setEdgeFade(cloudArea.x, cloudArea.z, edgeR, horizonColor, 1);
+  }
+  for (let i = 0; i < edgeDefs.length; i++) {
+    const d = edgeDefs[i];
+    const a = d.a + t * d.spin * 0.06;   // dérive très lente : ça respire
+    // Rayon pris sur la LISIÈRE RÉELLE dans cette direction, pas sur un cercle
+    const slot = ((a / (Math.PI * 2)) % 1 + 1) % 1;
+    const k = slot * EDGE_DIRS;
+    const k0 = Math.floor(k) % EDGE_DIRS, k1 = (k0 + 1) % EDGE_DIRS;
+    const base = edgeR[k0] + (edgeR[k1] - edgeR[k0]) * (k - Math.floor(k));
+    const r = base * d.f;
+    const x = cloudArea.x + Math.cos(a) * r;
+    const z = cloudArea.z + Math.sin(a) * r;
+    // Hauteur prise SOUS CHAQUE BLOB : un niveau unique laissait les uns
+    // enterrés et les autres flottant au-dessus du champ.
+    cloudDummy.position.set(x, heightAt(x, z) + d.dy + Math.sin(t * 0.25 + i) * 1.2, z);
+    cloudDummy.rotation.set(0, a, 0);
+    cloudDummy.scale.set(d.sx, d.sy, d.sz);
+    cloudDummy.updateMatrix();
+    edgeClouds.setMatrixAt(i, cloudDummy.matrix);
+  }
+  edgeClouds.instanceMatrix.needsUpdate = true;
+}
 
 function updateClouds(cx, cz) {
   for (let i = 0; i < cloudDefs.length; i++) {
@@ -336,6 +451,13 @@ const brigade = new Brigade(scene);
 const canadair = new Canadair(scene);
 const canadair2 = new Canadair(scene); // 2e appareil : passages doubles
 const canadairAI = new Canadair(scene); // appareil de la sécurité civile (IA)
+// Trafic d'ambiance : de loin en loin, un appareil vient écoper sur un lac des
+// environs. Décor vivant uniquement - il ne largue rien et n'entre pas dans le
+// rechargement des deux Canadairs du joueur.
+const lakeScooper = new LakeScooper(scene);
+// Pompier à pied : on descend du CCF, on décroche la lance à l'arrière et on
+// attaque au tuyau. Le tuyau est une corde simulée ET une laisse.
+const foot = new Firefighter(scene);
 const heli = new Helicopter(scene);     // hélico bombardier d'eau (outil 3)
 const lightning = new LightningSystem(scene); // foudre de l'outil 4
 const paint = new PaintZone(scene);     // zone peinte de l'outil 3
@@ -448,6 +570,8 @@ const vehicleWheel = new VehicleWheel((id) => {
 });
 // Pouf de poussière pile au moment où le mesh est remplacé
 car.onTransform = () => dust.burst(car.pos.x, car.pos.z, 2.4, 28);
+// Mêmes poufs pour les renforts : arrivée, départ et changement de modèle
+convoy.onPoof = (x, z) => dust.burst(x, z, 2.4, 28);
 
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
@@ -468,7 +592,9 @@ window.addEventListener('keydown', (e) => {
   // A / E / W maintenu en même temps : la roue vise l'ESCORTE au lieu du joueur.
   if (e.code === 'Tab') {
     e.preventDefault(); // le navigateur ne vole pas le focus
-    if (!e.repeat && !paused) {
+    // Descendu du camion : on ne transforme pas un véhicule dans lequel on
+    // n'est pas. La roue reste accessible pour les RENFORTS (A/E maintenu).
+    if (!e.repeat && !paused && !(foot.out && sel === null)) {
       wheelTarget = sel !== null && convoy.active ? sel : null;
       const cur = wheelTarget === null ? car.model
         : convoy.models[wheelTarget === 'all' ? 0 : wheelTarget];
@@ -482,7 +608,6 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Digit2') cmdTool = 2;
     if (e.code === 'Digit3') cmdTool = 3;
     if (e.code === 'Digit4') cmdTool = 4;
-    if (e.code === 'Digit5') cmdTool = 5;
     if (e.code === 'KeyF' && !e.repeat) toggleSmoke(); // masquer/afficher la fumée
     if (!e.repeat && rtsSelection.length
         && (e.code === 'KeyT' || e.code === 'KeyX' || e.code === 'KeyR')) {
@@ -494,8 +619,13 @@ window.addEventListener('keydown', (e) => {
     if (sel !== null) {
       for (const i of escortIndices(sel)) convoy.orderReturn(i); // rappel au convoi
     } else if (!commandMode) {
-      car.reset();
-      if (convoy.active) convoy.reform(car); // les renforts se remettent en file
+      // À pied : R ramène AU CAMION (on a pu lâcher la lance et s'éloigner),
+      // au lieu de remettre le camion sur le chemin.
+      if (foot.out) { foot.recall(car); fpsYaw = car.heading; fpsPitch = 0; }
+      else {
+        car.reset();
+        if (convoy.active) convoy.reform(car); // les renforts se remettent en file
+      }
     }
   }
   if (e.code === 'KeyT' && !e.repeat && sel !== null) for (const i of escortIndices(sel)) convoy.toggleLance(i);
@@ -512,6 +642,68 @@ window.addEventListener('keydown', (e) => {
         ? 'Toutes unités secteur, convergence sur foyer'
         : 'Renforts secteur désengagés');
     }
+  }
+  // ============================ TOUCHE F =====================================
+  // Touche d'INTERACTION universelle, contextuelle selon où l'on se trouve.
+  // Au volant : descendre. À pied : remonter, prendre ou reposer la lance,
+  // débarquer l'équipe. (En vue tactique, F reste le masquage de la fumée -
+  // les deux modes ne coexistent jamais.)
+  if (e.code === 'KeyF' && !e.repeat && !commandMode) {
+    if (!foot.out) {
+      if (car.speed > 1.5) {
+        audio.radio();
+        hud.radioMessage('Arrêtez le véhicule avant de descendre');
+      } else {
+        foot.exit(car);
+        // À pied, fpsYaw est un cap MONDE : on descend dans l'axe du véhicule.
+        fpsMode = true; fpsYaw = car.heading; fpsPitch = 0;
+        aiming = false; firing = false; dragging = false;
+        lockPointer();
+        audio.radio();
+        hud.radioMessage('Au sol');
+      }
+    } else {
+      // Même décision que le repère affiché : foot.action() est la source unique
+      switch (foot.action(car)) {
+        case 'board':
+          foot.board();
+          fpsMode = false;
+          unlockPointer();
+          audio.radio();
+          hud.radioMessage('À bord');
+          break;
+        case 'take':
+          foot.takeLance(car);
+          audio.radio();
+          hud.radioMessage('Lance en main, tuyau déroulé - clic gauche pour arroser');
+          break;
+        case 'squad':
+          if (car.model === 'vtp') {
+            const st = troops.toggle(car);
+            escortTroopsToggle(st === 'out');
+            audio.radio();
+            hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
+          } else {
+            const st = rescue.toggle(car);
+            escortRescueToggle(st === 'out');
+            audio.radio();
+            hud.radioMessage(st === 'out' ? 'Équipe de secours, en action !' : 'On remballe');
+          }
+          break;
+        case 'drop':
+          foot.dropLance();
+          audio.radio();
+          hud.radioMessage('Lance reposée');
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  // P : vue embarquée (première personne au poste de conduite)
+  if (e.code === 'KeyP' && !e.repeat && !commandMode && !foot.out) {
+    fpsMode = !fpsMode;
+    if (fpsMode) { dragging = false; idleTime = 0; fpsYaw = 0; fpsPitch = 0; }
   }
   if (e.code === 'KeyH' && !e.repeat) hud.toggleControls(); // masquer/afficher les commandes
   if (e.code === 'KeyG' && !e.repeat) {
@@ -544,6 +736,13 @@ window.addEventListener('keydown', (e) => {
       cmdPanZ = 0;
       cmdAlt = CMD_ALT_MIN; // zoom à 100 % par défaut (vue au plus près)
       cmdTool = 1;
+      unlockPointer(); // la carte se pilote au curseur, pas au regard
+      // Ombres COUPÉES en vue tactique. La carte d'ombre du soleil ne couvre
+      // que ±90 m autour du camion : dézoomé, on voyait le carré net où les
+      // ombres s'arrêtent, posé au milieu du paysage. De haut, elles
+      // n'apportent rien de toute façon.
+      sun.castShadow = false;
+      edgeAge = 1e9; // profil + fondu recalculés dès la première image
       // Bloom bridé en vue tactique : de haut, les flammes additives d'un grand
       // feu se superposent et blanchissent tout - on calme la floraison.
       bloom.strength = 0.18;
@@ -559,6 +758,9 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', () => vehicleWheel.cancel());
 
 function readInput() {
+  // Descendu du camion : le volant ne répond plus (ZQSD fait marcher le
+  // bonhomme). Sans ça le CCF partait tout seul pendant qu'on arrose.
+  if (foot.out) return { throttle: 0, steer: 0, handbrake: true };
   let throttle = 0;
   let steer = 0;
   if (keys.has('KeyW') || keys.has('ArrowUp')) throttle += 1;
@@ -659,11 +861,16 @@ let panMoved = 0;            // distingue tap (ordre) et drag (pan) au clic droi
 let cmdPanX = 0, cmdPanZ = 0; // décalage de la caméra de commandement
 let cmdAlt = 215;            // altitude de la vue aérienne (zoom molette)
 const CMD_ALT_MIN = 95, CMD_ALT_MAX = 360;
-let cmdTool = 1;             // outil actif : 1 sélection · 2 Canadair · 3 hélico · 4 feu · 5 coupe-feu
+let cmdTool = 1;             // outil actif : 1 sélection · 2 Canadair · 3 hélico · 4 feu
 const rtsSelection = [];     // camions sélectionnés (outil 1)
 let painting = false;        // zone hélico en cours de peinture
-let drawingTrench = false;   // tracé de la coupe-feu du VTP (outil 5, vue tactique)
 let vtpRightDown = false;    // clic droit maintenu au volant du VTP (vue normale)
+// Bouton droit maintenu, TOUS véhicules : en vue embarquée c'est lui qui
+// promène le regard (convention des jeux de tir : viser et regarder d'une
+// seule main). `aiming` ne suffisait pas - il ne vaut que pour les véhicules
+// porteurs d'une lance ou d'une torche.
+let rightDown = false;
+let leftDown = false;  // à pied, c'est LUI qui ouvre la lance
 let vtpDragged = false;      // ce clic droit est un GLISSÉ (tracé), pas un tap
 let hideSmoke = false;       // vue tactique : fumée masquée (lecture du sol)
 let dropWidth = 6.5;
@@ -688,6 +895,7 @@ const aiDropB = new THREE.Vector3();
 
 function updateAICanadair(dt) {
   canadairAI.update(dt, water);
+  lakeScooper.update(dt, water, car.pos.x, car.pos.z);
   aiStrikeCooldown = Math.max(0, aiStrikeCooldown - dt);
   if (aiStrikeCooldown === 0 && aiCanadairEnabled && canadairAI.ready
       && fire.info.burning > AI_STRIKE_MIN_CELLS
@@ -787,7 +995,6 @@ function rtsOrderSmart(p) {
 // Annule l'action gauche en cours (tracé Canadair / peinture hélico)
 function cancelCmdAction() {
   if (drawingDrop) { drawingDrop = false; dropMarker.hide(); }
-  if (drawingTrench) { drawingTrench = false; dropMarker.hide(); }
   if (painting) { painting = false; paint.clear(); }
 }
 
@@ -805,8 +1012,18 @@ function rtsCommand(code) {
 // caméra jusqu'à passer sous le sol, puis raffine par bissection.
 function raymarchCursor(out, maxT = 160) {
   raycaster.setFromCamera(mouseNdc, camera);
-  const o = raycaster.ray.origin;
-  const dir = raycaster.ray.direction;
+  return raymarchRay(raycaster.ray.origin, raycaster.ray.direction, out, maxT);
+}
+
+// Même marche, mais le long d'un rayon donné : en vue embarquée du CCF, on
+// vise dans l'AXE DU REGARD (centre de l'écran) et non au curseur.
+const _viewDir = new THREE.Vector3();
+function raymarchView(out, maxT = 160) {
+  camera.getWorldDirection(_viewDir);
+  return raymarchRay(camera.position, _viewDir, out, maxT);
+}
+
+function raymarchRay(o, dir, out, maxT) {
   let prevT = 0;
   for (let t = 2; t <= maxT; t += 2) {
     if (o.y + dir.y * t < heightAt(o.x + dir.x * t, o.z + dir.z * t)) {
@@ -827,7 +1044,6 @@ function raymarchCursor(out, maxT = 160) {
 function exitCommandMode() {
   commandMode = false;
   drawingDrop = false;
-  drawingTrench = false;
   dropOrdered = false;
   panning = false;
   painting = false;
@@ -836,6 +1052,9 @@ function exitCommandMode() {
   paint.clear();
   clearSelection();
   dropMarker.hide();
+  sun.castShadow = true; // rendues au retour en vue normale
+  if (foot.out) lockPointer(); // à pied, on récupère le regard libre
+  setEdgeFade(0, 0, null, null, 0); // le fondu de lisière n'a de sens qu'en vue tactique
   bloom.strength = (AMBIANCES[settings.ambiance] || AMBIANCES.jour).bloom; // restaure
 }
 
@@ -939,15 +1158,6 @@ canvas.addEventListener('mousedown', (e) => {
         audio.thunder(orderPt);
         fire.ignite(orderPt.x, orderPt.z);
       }
-    } else if (cmdTool === 5) {
-      // Coupe-feu : on trace une ligne droite pour la tranchée du VTP
-      if (!troops.deployed) {
-        audio.radio();
-        hud.radioMessage("Déployez d'abord l'équipe du VTP (clic droit au volant du VTP)");
-      } else if (raymarchCursor(trenchA, 600)) {
-        drawingTrench = true;
-        trenchB.copy(trenchA);
-      }
     }
     return;
   }
@@ -973,7 +1183,10 @@ canvas.addEventListener('mousedown', (e) => {
     }
     return;
   }
-  if (e.button === 2) {
+  // À pied, le clic droit ne sert QU'À REGARDER : on n'est plus au volant, il
+  // n'a aucune raison de commander les portes du VTP, l'équipe de secours de
+  // l'ambulance ou la torche du pick-up. Ces actions passent par F, à la porte.
+  if (e.button === 2 && !foot.out) {
     // VTP : clic droit BREF = débarque/rappelle l'équipe ; clic droit GLISSÉ
     // (équipe déjà au sol) = trace la ligne de coupe-feu à creuser. On arme
     // ici, la distinction tap/glissé se fait au relâchement (voir mouseup).
@@ -995,11 +1208,21 @@ canvas.addEventListener('mousedown', (e) => {
       aiming = true;
       idleTime = 0;
     }
-  } else if (e.button === 0) {
+  } else if (e.button === 0 && !foot.out) {
     if (aiming) firing = true;
     else { dragging = true; idleTime = 0; }
   }
 });
+window.addEventListener('mousedown', (e) => {
+  if (e.button === 2) rightDown = true;
+  if (e.button === 0) leftDown = true;
+  // Le navigateur RELÂCHE le verrou du pointeur dès que la page perd le focus,
+  // et il ne peut être repris que sur un geste utilisateur : on le réarme donc
+  // au premier clic. Sans ça, on revenait sur l'onglet avec un regard mort.
+  if (foot.out && !commandMode) lockPointer();
+});
+window.addEventListener('mouseup', (e) => { if (e.button === 2) rightDown = false; if (e.button === 0) leftDown = false; });
+window.addEventListener('blur', () => { rightDown = false; leftDown = false; });
 window.addEventListener('mouseup', (e) => {
   if (commandMode) {
     // Fin de pan (clic gauche relâché)
@@ -1019,16 +1242,6 @@ window.addEventListener('mouseup', (e) => {
       if (painting) {
         painting = false;
         if (!paint.points.length || !heli.requestDrop(paint.points)) paint.clear();
-      }
-      // Fin de tracé coupe-feu : l'équipe du VTP creuse la ligne
-      if (drawingTrench) {
-        drawingTrench = false;
-        const len = Math.hypot(trenchB.x - trenchA.x, trenchB.z - trenchA.z);
-        if (len >= 10 && troops.setPlanLine(trenchA.x, trenchA.z, trenchB.x, trenchB.z, fire)) {
-          audio.radio();
-          hud.radioMessage('Reçu, on creuse la coupure sur cette ligne');
-        }
-        dropMarker.hide();
       }
     }
     return;
@@ -1061,15 +1274,11 @@ window.addEventListener('mousemove', (e) => {
   mouseCY = e.clientY;
   mouseNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   if (commandMode && drawingDrop) raymarchCursor(dropB, 600);
-  if (commandMode && drawingTrench && raymarchCursor(trenchB, 600)) {
-    // Ligne bornée à 80 m : au-delà, on clampe le point B dans l'axe
-    const dx = trenchB.x - trenchA.x, dz = trenchB.z - trenchA.z;
-    const len = Math.hypot(dx, dz);
-    if (len > 80) { trenchB.x = trenchA.x + dx / len * 80; trenchB.z = trenchA.z + dz / len * 80; }
-  }
   if (commandMode && painting && raymarchCursor(orderPt, 600)) paint.add(orderPt.x, orderPt.z);
-  // Clic droit glissé au volant du VTP (vue normale) : trace la coupe-feu
-  if (vtpRightDown && troops.deployed && raymarchCursor(trenchB)) {
+  // Clic droit glissé au volant du VTP (vue normale) : trace la coupe-feu.
+  // En vue embarquée, le clic droit sert à promener le regard : on ne trace
+  // pas de tranchée en même temps (F pour repasser en vue normale).
+  if (vtpRightDown && !fpsMode && troops.deployed && raymarchCursor(trenchB)) {
     const dx = trenchB.x - trenchA.x, dz = trenchB.z - trenchA.z;
     const len = Math.hypot(dx, dz);
     if (len > 3) vtpDragged = true; // au-delà de 3 m : c'est un tracé, pas un tap
@@ -1083,6 +1292,16 @@ window.addEventListener('mousemove', (e) => {
     panMoved += Math.abs(e.movementX) + Math.abs(e.movementY);
     cmdPanX += e.movementX * ps;
     cmdPanZ += e.movementY * ps;
+    clampCmdPan();
+    return;
+  }
+  // Vue embarquée : le glissé fait TOURNER LA TÊTE au lieu d'orbiter, au clic
+  // DROIT (on vise et on regarde du même geste) comme au clic gauche. Tangage
+  // borné pour ne pas se retrouver à regarder ses roues ou le zénith.
+  if (fpsMode && (pointerLocked() || rightDown || (dragging && !foot.out))) {
+    fpsYaw -= e.movementX * 0.005;
+    fpsPitch = Math.min(0.8, Math.max(-0.75, fpsPitch - e.movementY * 0.004));
+    idleTime = 0;
     return;
   }
   if (!dragging) return;
@@ -1148,15 +1367,6 @@ function updateCommand(dt) {
     } else if (cmdTool === 4) {
       dropBadge.textContent = 'Clic D : foudre';
       dropBadge.style.color = '#a8690f';
-    } else {
-      // Outil 5 : coupe-feu du VTP
-      if (!troops.deployed) {
-        dropBadge.textContent = 'Déployez l\'équipe du VTP (clic droit)';
-        dropBadge.style.color = '#5a6d8a';
-      } else {
-        dropBadge.textContent = 'Clic D glissé : tracer la coupe-feu';
-        dropBadge.style.color = '#7a5a2a';
-      }
     }
   } else {
     dropBadge.style.display = 'none';
@@ -1183,10 +1393,6 @@ function updateCommand(dt) {
   if (drawingDrop || dropOrdered) {
     dropMarker.show(dropA, dropB, worldTime, dropWidth);
   }
-  // Aperçu de la coupe-feu pendant le tracé : ligne fine
-  if (drawingTrench) {
-    dropMarker.show(trenchA, trenchB, worldTime, 3);
-  }
   commandFocus.set(car.pos.x + cmdPanX, car.pos.y, car.pos.z + cmdPanZ);
   // Largage terminé (les deux appareils) : on efface le marqueur et on rend la
   // main, en RESTANT en vue aérienne - seul V quitte le mode.
@@ -1202,9 +1408,17 @@ function updateAim(dt) {
   aimValid = false;
   // Pick-up (cannon null) : pas de visée du tout - le clic droit y sert de
   // torche de contre-feu (voir updateTorch), sans réticule ni balise
-  if (aiming && !commandMode && car.cannon && raymarchCursor(aimPoint)) aimValid = true;
-  aimRing.visible = aimValid;
-  aimBeacon.grp.visible = aimValid;
+  // En vue embarquée du CCF, la caméra est SOLIDAIRE de la tourelle : viser au
+  // curseur se refermerait en boucle (le curseur pointe un lieu → la lance
+  // tourne → la caméra tourne d'autant → le même curseur pointe plus loin).
+  // On vise donc dans l'axe du regard, qui ne dépend QUE de la souris.
+  const aimHere = fpsMode && car.cannon ? raymarchView : raymarchCursor;
+  // En vue embarquée du CCF, la lance est asservie au regard EN PERMANENCE,
+  // pas seulement clic droit tenu : c'est une LUNETTE. Si elle ne suivait que
+  // pendant la visée, la caméra regardait d'un côté et le canon pointait
+  // ailleurs le reste du temps - exactement la sensation de truc cassé.
+  const scope = fpsMode && !commandMode && car.cannon && !foot.out;
+  if ((aiming || scope) && !commandMode && car.cannon && !foot.out && aimHere(aimPoint)) aimValid = true;
   // Chaque lance vise avec sa propre élévation balistique. Un renfort avec un
   // ordre d'arrosage individuel gère sa cible ; sinon il copie le joueur.
   const aimTruck = (t, target) => {
@@ -1217,6 +1431,10 @@ function updateAim(dt) {
     t.cannon.tip.getWorldDirection(tipDir);
     water.emit(tipPos, tipDir, dt);
   };
+  // Réticule au sol : masqué en lunette hors visée (la lance suit le regard en
+  // permanence, mais on ne va pas baliser le paysage pour autant)
+  aimRing.visible = aimValid && (aiming || !scope);
+  aimBeacon.grp.visible = aimRing.visible;
   if (aimValid) {
     const bgy = heightAt(aimPoint.x, aimPoint.z);
     aimRing.position.set(aimPoint.x, bgy + 0.12, aimPoint.z);
@@ -1239,6 +1457,13 @@ function updateAim(dt) {
     }
   } else {
     car.updateCannon(dt, null); // retour au repos, buse vers l'avant (no-op sans lance)
+  }
+  // Lance à MAIN : même émetteur que celle de toit, mais l'origine est la buse
+  // du bonhomme et l'axe est celui du regard.
+  if (foot.out && foot.armed && leftDown && !commandMode) {
+    camera.getWorldDirection(footDir);
+    foot.jet(footPos, footAim, footDir);
+    water.emit(footPos, footAim, dt, 260);
   }
   convoy.forEach((t) => {
     // Escorte SANS lance (pick-up, VTP, ambulance) : rien à pointer ni à
@@ -1387,6 +1612,7 @@ canvas.addEventListener('wheel', (e) => {
   if (commandMode) {
     // Zoom de la vue aérienne : monte/descend l'altitude, entre deux bornes
     cmdAlt = Math.min(CMD_ALT_MAX, Math.max(CMD_ALT_MIN, cmdAlt + e.deltaY * 0.14));
+    clampCmdPan(); // dézoomer élargit le champ : la marge de panoramique se réduit
   } else {
     camDist = Math.min(CAM_MAX_DIST, Math.max(CAM_MIN_DIST, camDist + e.deltaY * 0.013));
   }
@@ -1411,6 +1637,54 @@ function desiredCamPos(target) {
 camPos.copy(desiredCamPos(tmp));
 camLook.set(car.pos.x, car.pos.y + 1.4, car.pos.z);
 
+// --- Vue embarquée (touche F hors vue tactique) ----------------------------
+// CCF : à hauteur du canon à eau, le regard SUIT la lance quand on vise.
+// Autres véhicules : juste derrière la rampe / le gyro avant - on les voit
+// clignoter en haut du cadre sans perdre la route de vue.
+// Repère VÉHICULE : la caméra hérite donc du roulis et du tangage de la
+// suspension, ce qui donne tout son relief à la conduite.
+let fpsMode = false;
+// Regard libre : décalages de lacet/tangage appliqués PAR-DESSUS le repère du
+// véhicule (clic gauche glissé, comme l'orbite en vue normale).
+let fpsYaw = 0, fpsPitch = 0;
+// Le CCF culmine à y = 3,23 sur presque toute sa longueur (toit de cabine et
+// coffres) et son monitor pointe à 3,62 : toute ancre sous 3,3 se retrouve
+// DANS la carrosserie. D'où la vue bouchée. Le poste d'opérateur est donc en
+// surplomb, en retrait du monitor - qui reste bien dans le cadre, en bas.
+const CANNON_BASE_Z = -0.8; // embase du monitor du CCF : pivot de la caméra
+const FPS_ANCHOR = {
+  ccf:    { x: 0.34, y: 3.72, z: -1.55 }, // lunette : 0,75 m derrière la buse,
+                                          // 0,5 m au-dessus (le toit de cabine
+                                          // culmine à 3,30 et bloque plus bas)
+  pickup: { x: 0,    y: 2.62, z: -0.35 }, // gyro à (0 ; 2,31 ; 0,6)
+  vtp:    { x: 0,    y: 2.93, z: 0.0   }, // gyro avant à z = 0,95
+  ambu:   { x: 0,    y: 3.00, z: 0.05  }, // rampe avant à z = 1,0
+};
+// À pied, fpsYaw est un cap MONDE (pas un décalage relatif au véhicule) : la
+// marche s'y rapporte directement, on avance là où on regarde.
+function footYaw() { return fpsYaw; }
+
+// VERROUILLAGE DU POINTEUR. À pied, on tourne la tête à la souris sans tenir
+// de bouton - il faut donc que le curseur ne sorte jamais de la fenêtre, et
+// que l'on reçoive des mouvements relatifs illimités. La demande doit partir
+// d'un geste utilisateur : l'appui sur P en est un.
+function lockPointer() {
+  const el = renderer.domElement;
+  if (document.pointerLockElement !== el && el.requestPointerLock) {
+    const r = el.requestPointerLock();
+    if (r && r.catch) r.catch(() => {}); // refus du navigateur : on garde le glissé
+  }
+}
+function unlockPointer() {
+  if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+}
+const pointerLocked = () => document.pointerLockElement === renderer.domElement;
+const fpsPos = new THREE.Vector3();
+const fpsDir = new THREE.Vector3();
+const footPos = new THREE.Vector3();
+const footAim = new THREE.Vector3();
+const footDir = new THREE.Vector3();
+
 function updateCamera(dt) {
   idleTime += dt;
   // Vue de commandement : montée rapide à la verticale du point d'intérêt
@@ -1425,6 +1699,56 @@ function updateCamera(dt) {
     camPos.lerp(tmp, k);
     camera.position.copy(camPos);
     camLook.lerp(tmp.set(commandFocus.x, gy, commandFocus.z + 8), k);
+    camera.lookAt(camLook);
+    return;
+  }
+  // À PIED : la caméra est aux yeux du bonhomme. Ici fpsYaw/fpsPitch sont des
+  // angles MONDE (il n'y a plus de repère véhicule auquel les rapporter), et
+  // aucun recentrage automatique - à pied, on regarde où on veut.
+  if (foot.out) {
+    foot.eye(fpsPos);
+    const cp = Math.cos(fpsPitch);
+    fpsDir.set(Math.sin(fpsYaw) * cp, Math.sin(fpsPitch), Math.cos(fpsYaw) * cp);
+    camPos.copy(fpsPos);
+    camera.position.copy(camPos);
+    camLook.copy(camPos).addScaledVector(fpsDir, 30);
+    camera.lookAt(camLook);
+    return;
+  }
+  // Vue embarquée : la caméra est SOLIDAIRE du véhicule (aucun lissage propre,
+  // sinon elle flotte par rapport à la carrosserie qui, elle, ne flotte pas).
+  if (fpsMode) {
+    const a = FPS_ANCHOR[car.model] || FPS_ANCHOR.ccf;
+    // Recentrage doux du regard quand on roule sans toucher à la souris - même
+    // esprit que la caméra d'épaule, on retrouve la route de lui-même.
+    if (!dragging && !aiming && idleTime > 1.2 && car.speed > 3) {
+      const k = 1 - Math.exp(-1.1 * dt);
+      fpsYaw -= fpsYaw * k;
+      fpsPitch -= fpsPitch * k;
+    }
+    car.mesh.updateMatrixWorld();
+    if (car.cannon) {
+      // CCF : LUNETTE de la lance. Le décalage pivote sur le lacet du REGARD
+      // (et non sur celui, lissé, de la lance) : rigide, donc rien ne glisse
+      // sous le réticule - c'est la lance qui rattrape visiblement, avec
+      // l'inertie du monitor. Pivot = l'embase (0 ; 2,75 ; -0,8).
+      const cs = Math.sin(fpsYaw), cc = Math.cos(fpsYaw);
+      const ox = a.x, oz = a.z - CANNON_BASE_Z; // décalage depuis l'embase
+      fpsPos.set(ox * cc + oz * cs, a.y, CANNON_BASE_Z - ox * cs + oz * cc);
+    } else {
+      fpsPos.set(a.x, a.y, a.z);
+    }
+    fpsPos.applyMatrix4(car.mesh.matrixWorld);
+    // Regard dans le repère VÉHICULE : la caméra hérite du roulis et du
+    // tangage de la suspension, et le regard libre s'y ajoute.
+    const cp = Math.cos(fpsPitch);
+    fpsDir.set(Math.sin(fpsYaw) * cp, Math.sin(fpsPitch), Math.cos(fpsYaw) * cp);
+    fpsDir.transformDirection(car.mesh.matrixWorld);
+    const fl = heightAt(fpsPos.x, fpsPos.z) + 0.4; // jamais sous le relief
+    if (fpsPos.y < fl) fpsPos.y = fl;
+    camPos.copy(fpsPos);
+    camera.position.copy(camPos);
+    camLook.copy(camPos).addScaledVector(fpsDir, 30);
     camera.lookAt(camLook);
     return;
   }
@@ -1493,6 +1817,17 @@ function updateHUD(dt) {
   hudState.fire = fire.info.burning > 0;
   hudState.commandMode = commandMode;
   hudState.tool = cmdTool;
+  hudState.fps = fpsMode;
+  hudState.onFoot = foot.out;
+  hudState.footArmed = foot.armed;
+  // Libellé de l'action contextuelle : le joueur lit ce que F fera ICI
+  const fAct = foot.out ? foot.action(car) : null;
+  hudState.footAction = !foot.out ? null
+    : fAct === 'board' ? 'monter à bord'
+    : fAct === 'take' ? 'décrocher la lance'
+    : fAct === 'squad' ? "ouvrir / débarquer l'équipe"
+    : fAct === 'drop' ? 'reposer la lance'
+    : 'approchez du véhicule';
   hudState.aiming = aiming;
   hudState.vehicle = car.model; // le pick-up affiche torche au lieu de lance
   hudState.troopsOut = troops.deployed; // libellé du clic droit du VTP
@@ -1815,7 +2150,17 @@ function loop() {
   // Menu Paramètres ouvert : on fige la simulation mais on continue de rendre
   if (!paused) {
     worldTime += dt;
+    updateBeaconClock(dt); // gyros de TOUTE l'unité en phase (une seule horloge)
     car.update(dt, readInput(), terrain);
+    if (foot.out) {
+      foot.update(dt, {
+        fwd: (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0)
+           - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0),
+        side: (keys.has('KeyA') || keys.has('ArrowLeft') ? -1 : 0)
+            + (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0),
+        run: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+      }, fpsYaw, fpsPitch, car, terrain);
+    }
     convoy.update(dt, car, terrain);
     brigade.update(dt, fire, water, terrain, car);
     tracks.emitVehicle(car);
@@ -1872,7 +2217,11 @@ function loop() {
     // (flashs au sol) une fois passés dans le sharpen et le bloom
     terrain.setGrassShown(!commandMode);
     updateGrass(worldTime);
+    updateCloudBank(dt, worldTime);
     updateCamera(dt);
+    // APRÈS la caméra : la lance se tient devant l'objectif et le repère « F »
+    // se tourne vers lui. Avant, ils traînaient d'une image.
+    foot.placeViewmodel(camera, commandMode);
     updateCursor();
     updateHUD(dt);
     gps.update(dt, car, fire, convoy, camYaw);

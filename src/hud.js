@@ -171,10 +171,6 @@ const ICON = {
     <rect x="6.5" y="16.2" width="10" height="1.5" rx="0.75"/></svg>`,
   bolt: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
     <path d="M13.5 2 L5.5 13.5 h4.4 L8.5 22 l8.2 -11.8 h-4.6 L14.8 2 Z"/></svg>`,
-  // Coupe-feu : pelle + berme (ligne pointillée = tranchée)
-  trench: `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
-    <path d="M4 15 h2 v2 H4 Z M8 15 h2 v2 H8 Z M12 15 h2 v2 h-2 Z M16 15 h2 v2 h-2 Z"/>
-    <path d="M18.4 3.6 l2 2 -1.4 1.4 -2 -2 Z M16.6 5.4 l1.9 1.9 -6.4 6.4 -2.6 0.7 0.7 -2.6 Z"/></svg>`,
   // Gyrophare : dôme sur socle + éclats latéraux
   gyro: `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
     <rect x="5" y="17" width="14" height="3" rx="1.2"/>
@@ -191,13 +187,14 @@ const ICON = {
     <path d="M13 8 h5 M13 12 h6.2 M13 16 h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
 };
 
-// Barre d'outils du poste de commandement (vue aérienne) : touches 1-4
+// Barre d'outils du poste de commandement (vue aérienne) : touches 1-4.
+// Pas d'outil « coupe-feu » ici : la tranchée se trace au volant du VTP, en
+// vue normale, équipe débarquée (clic droit glissé).
 const TOOLS = [
   ['1', ICON.truck, 'Sélection'],
   ['2', ICON.plane, 'Canadair'],
   ['3', ICON.heli, 'Hélico'],
   ['4', ICON.bolt, 'Feu'],
-  ['5', ICON.trench, 'Coupe-feu'],
 ];
 
 export class Hud {
@@ -366,8 +363,6 @@ export class Hud {
         r.push(['Clic D glissé', "peindre la zone d'eau"]);
       } else if (s.tool === 4) {
         r.push(['Clic D', 'foudre → départ de feu']);
-      } else {
-        r.push(['Clic D glissé', 'tracer la coupe-feu (VTP déployé)']);
       }
       r.push(
         ['Clic G glissé', 'déplacer la vue'],
@@ -376,11 +371,25 @@ export class Hud {
       );
       return r;
     }
+    // À pied : jeu de commandes entièrement différent
+    if (s.onFoot) {
+      const r = [
+        ['Z Q S D', 'marcher'],
+        ['Maj', 'courir'],
+        ['Souris', 'regarder'],
+      ];
+      if (s.footArmed) r.push(['Clic G', 'arroser']);
+      r.push(['F', s.footAction || 'interagir']);
+      r.push(['R', 'rappel au camion'], ['H', 'masquer les commandes']);
+      return r;
+    }
     const r = [
       ['Z Q S D', 'conduire'],
       ['Espace', 'frein à main'],
-      ['Clic G glissé', 'orbiter la caméra'],
+      [s.fps ? 'Clic D glissé' : 'Clic G glissé', s.fps ? 'tourner la tête' : 'orbiter la caméra'],
       ['Molette', 'zoom'],
+      ['P', s.fps ? 'quitter la vue embarquée' : 'vue embarquée'],
+      ['F', 'descendre du véhicule'],
     ];
     // Pick-up : pas de lance - le clic droit tient la torche de contre-feu.
     // VTP : ni lance ni torche, mais la porte coulissante (O).
@@ -392,7 +401,9 @@ export class Hud {
     } else if (s.vehicle === 'ambu') {
       r.push(['Clic D', s.rescueOut ? "rappeler l'équipe de secours" : "déployer l'équipe (brancardiers)"]);
     } else {
-      r.push(['Clic D (tenir)', 'viser la lance']);
+      // En vue embarquée la caméra est solidaire de la tourelle : on pointe
+      // dans l'axe du regard, pas au curseur.
+      r.push(['Clic D (tenir)', s.fps ? "viser dans l'axe du regard" : 'viser la lance']);
     }
     if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp' && s.vehicle !== 'ambu') r.push(['Clic G', 'arroser']);
     // R fait « rappel » quand on tient A/E (montré sur le talkie) ; sinon il
@@ -483,7 +494,10 @@ export class Hud {
     this.lampFire.classList.toggle('on', !!s.fire);
 
     // Vue aérienne : le combiné s'escamote, la barre d'outils monte
-    this.dash.classList.toggle('down', !!s.commandMode);
+    // Le tableau de bord descend hors de l'écran en vue tactique ET à pied :
+    // un compteur de vitesse quand on tient une lance à la main, ça n'a pas
+    // de sens (et le camion est à l'arrêt de toute façon).
+    this.dash.classList.toggle('down', !!s.commandMode || !!s.onFoot);
     this.toolbar.classList.toggle('show', !!s.commandMode);
     if (s.commandMode) {
       for (let i = 0; i < this.toolSlots.length; i++) {

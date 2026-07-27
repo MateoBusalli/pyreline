@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { heightAt } from './terrain.js';
+import { heightAt, nearestLake, lakeRadius } from './terrain.js';
 import { BOMB_CARRY } from './water.js';
 
 // Canadair CL-415 medium-poly : coque d'hydravion à redan et rails anti-embruns,
@@ -471,5 +471,167 @@ export class Canadair {
       this._setState('idle');
       this.cooldown = this.cooldownTime; // rechargement avant la prochaine frappe
     }
+  }
+}
+
+// ================= CANADAIR D'AMBIANCE : ÉCRÉMAGE D'UN LAC ==================
+// Trafic de fond, purement atmosphérique : de loin en loin, un appareil de la
+// sécurité civile vient écoper sur un lac des environs - longue approche en
+// descente, rase-mottes sur le plan d'eau en arrachant sa gerbe, remise de gaz
+// et dégagement. AUCUN lien avec les largages du joueur ni leur rechargement :
+// c'est du décor vivant, pas de la ressource.
+
+const SCOOP_SPEED = 38;    // on écope lentement, aux grands angles de volets
+const SCOOP_ALT = 1.7;     // hauteur de la coque au-dessus du plan d'eau
+const SCOOP_LEADIN = 620;  // début de la descente avant le plan d'eau
+const SCOOP_EXIT = 430;    // dégagement après la sortie du lac
+const SCOOP_RANGE = 1100;  // rayon de recherche d'un lac autour du joueur
+
+export class LakeScooper {
+  constructor(scene) {
+    const b = buildCanadair();
+    this.mesh = b.mesh;
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+    this.props = b.props;
+    this.beaconMat = b.beaconMat;
+    this.state = 'idle';
+    this.time = 0;
+    this.wait = 30 + Math.random() * 70; // premier passage
+    this.pos = new THREE.Vector3();
+    this.dir = new THREE.Vector3();
+    this.lake = null;
+    this.entryX = 0;
+    this.entryZ = 0;
+    this.s = 0;        // 0 = entrée dans l'eau, runLen = sortie
+    this.runLen = 0;
+    this._targetY = 0;
+    this._vy = 0;
+    this._roll = 0;
+  }
+
+  get busy() { return this.state !== 'idle'; }
+
+  // Programme un passage sur un lac proche de (x, z). Échoue s'il n'y en a
+  // aucun à portée - en montagne ou en plein massif forestier, ça arrive.
+  begin(x, z) {
+    const l = nearestLake(x, z, SCOOP_RANGE);
+    if (!l) return false;
+    // Corde traversant le lac de part en part par son centre. Le rivage étant
+    // lobé, les deux demi-cordes sont inégales : la course d'écrémage épouse
+    // la vraie longueur d'eau disponible dans cette direction.
+    // On se pose dans le GRAND AXE du plan d'eau, comme un vrai équipage :
+    // sur un rivage lobé, la meilleure corde peut être 40 % plus longue que la
+    // pire, et chaque seconde d'eau compte quand la course dure trois secondes.
+    let ang = 0, bestLen = -1;
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI + Math.random() * 0.12;
+      const len = lakeRadius(l, a) + lakeRadius(l, a + Math.PI);
+      if (len > bestLen) { bestLen = len; ang = a; }
+    }
+    if (Math.random() < 0.5) ang += Math.PI; // on l'aborde par un bout ou l'autre
+    this.dir.set(Math.cos(ang), 0, Math.sin(ang));
+    const back = lakeRadius(l, ang + Math.PI);
+    this.entryX = l.cx - this.dir.x * back;
+    this.entryZ = l.cz - this.dir.z * back;
+    this.runLen = back + lakeRadius(l, ang);
+    this.lake = l;
+    this.s = -SCOOP_LEADIN - 260;
+    this.pos.set(this.entryX + this.dir.x * this.s, 0, this.entryZ + this.dir.z * this.s);
+    this.pos.y = heightAt(this.pos.x, this.pos.z) + CRUISE_ALT;
+    this._targetY = this.pos.y;
+    this._vy = 0;
+    this._roll = 0;
+    this.time = Math.random() * 10; // désynchronise beacon et flottement
+    this.mesh.rotation.order = 'YXZ';
+    this.mesh.rotation.set(0, Math.atan2(this.dir.x, this.dir.z), 0);
+    this.mesh.visible = true;
+    this.state = 'run';
+    return true;
+  }
+
+  // focusX/focusZ : autour de quoi chercher un lac (la position du joueur)
+  update(dt, water, focusX, focusZ) {
+    if (this.state === 'idle') {
+      this.wait -= dt;
+      if (this.wait > 0) return;
+      // Pas de lac à portée : on réessaiera dans un moment, le joueur aura
+      // peut-être roulé jusqu'à un pays plus humide.
+      if (!this.begin(focusX, focusZ)) { this.wait = 20 + Math.random() * 25; return; }
+    }
+    this.time += dt;
+    for (const p of this.props) p.rotation.z += 46 * dt;
+    this.beaconMat.emissiveIntensity = Math.sin(this.time * 6.5) > 0.25 ? 2.4 : 0.2;
+
+    // Descente et ralentissement sont DÉCOUPLÉS : lié à la vitesse d'écrémage,
+    // le profil bas obligeait à parcourir toute l'approche à 38 m/s, et
+    // l'appareil abordait encore l'eau 7 m trop haut. On descend donc tôt, en
+    // croisière, et on ne sort les volets qu'au dernier moment.
+    const scooping = this.s > 0 && this.s < this.runLen;
+    const slow = this.s > -220 && this.s < this.runLen + 120;
+    const low = this.s > -SCOOP_LEADIN && this.s < this.runLen + 90;
+    const spd = slow ? SCOOP_SPEED : SPEED;
+    this.s += spd * dt;
+    this.pos.x += this.dir.x * spd * dt;
+    this.pos.z += this.dir.z * spd * dt;
+
+    // Consigne d'altitude. Sur l'eau : rasante, calée sur le plan d'eau (et
+    // NON sur le sol, qui est ici le fond de la cuvette). Sur l'approche
+    // basse : on descend déjà vers ce niveau mais sans jamais passer sous une
+    // garde-sol de 7 m, sinon l'avion laboure la berge avant d'arriver.
+    const g = Math.max(
+      heightAt(this.pos.x, this.pos.z),
+      heightAt(this.pos.x + this.dir.x * 90, this.pos.z + this.dir.z * 90));
+    const wy = this.lake.y + SCOOP_ALT;
+    // Sur les 160 derniers mètres, on vise DÉJÀ le plan d'eau : viser encore la
+    // garde-sol de la berge jusqu'au rivage faisait aborder l'eau à 7 m, et la
+    // course ne dure que trois secondes - il n'y a pas le temps de descendre.
+    const nearWater = this.s > -260;
+    const rawY = scooping || nearWater ? wy : low ? Math.max(wy, g + 7) : g + CRUISE_ALT;
+    this._targetY += (rawY - this._targetY) * Math.min(1, dt * (low ? 2.6 : 1.4));
+    // Boucle verticale plus nerveuse sur la fin d'approche : molle, elle
+    // laissait l'appareil aborder l'eau encore 5 m trop haut sur un petit lac,
+    // où la course ne dure que trois secondes.
+    const kv = nearWater ? 2.2 : 1.1;
+    const vyWant = Math.max(-11, Math.min(20, (this._targetY - this.pos.y) * kv));
+    this._vy += (vyWant - this._vy) * Math.min(1, dt * (nearWater ? 3.4 : 2));
+    this.pos.y += this._vy * dt;
+    // Garde-sol DURE. La consigne d'altitude est filtrée et la vitesse
+    // verticale amortie : une berge qui se relève vite les prend de vitesse et
+    // l'appareil labourait le talus. Sur l'eau, la référence est le plan d'eau
+    // et non le sol - le « sol » y est le fond de la cuvette, 5 m plus bas.
+    // Sur la toute fin d'approche on autorise le rase-mottes au-dessus de la
+    // grève (plate et au niveau de l'eau) : sinon la garde-sol de 4 m tenait
+    // l'appareil en l'air jusqu'au rivage et, sur un petit lac, il ne touchait
+    // l'eau qu'à la dernière seconde de sa course.
+    const floor = scooping ? this.lake.y + 1.15
+                : nearWater ? Math.max(g + 1.5, this.lake.y + 1.15)
+                : g + 4;
+    if (this.pos.y < floor) { this.pos.y = floor; this._vy = Math.max(this._vy, 0); }
+
+    this.mesh.position.copy(this.pos);
+    this.mesh.rotation.y = Math.atan2(this.dir.x, this.dir.z);
+    const pitch = Math.atan2(this._vy, spd);
+    this.mesh.rotation.x += (-pitch * 0.85 - this.mesh.rotation.x) * Math.min(1, dt * 3);
+    const rollT = Math.sin(this.time * 0.8) * 0.03; // flottement d'air, sans plus
+    this._roll += (rollT - this._roll) * Math.min(1, dt * 1.8);
+    this.mesh.rotation.z = this._roll;
+
+    if (scooping && water) {
+      water.emitScoop(this.pos.x, this.lake.y, this.pos.z,
+                      this.dir.x, this.dir.z, spd, dt);
+    }
+
+    if (this.s > this.runLen + SCOOP_EXIT) {
+      this.mesh.visible = false;
+      this.state = 'idle';
+      this.wait = 90 + Math.random() * 160; // prochain passage, bien plus tard
+    }
+  }
+
+  hide() {
+    this.mesh.visible = false;
+    this.state = 'idle';
+    this.wait = 40 + Math.random() * 60;
   }
 }
