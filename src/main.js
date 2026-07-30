@@ -2362,6 +2362,9 @@ function loop() {
     // Battants arrière de l'ambulance asservis à l'équipe de secours
     if (car.model === 'ambu') car.doorOpen = rescue.doorOpen();
     fire.travel = distance;
+    // La fumée volumétrique trie ses bouffées par profondeur : il lui faut la
+    // vraie caméra, pas le joueur. En vue aérienne les deux n'ont rien à voir.
+    fire.camPos = camera.position;
     fire.update(dt, worldTime, car.pos);
     updateFireAtmosphere(dt);
     // Fumée masquée à la demande en vue tactique (lecture du sol pour tracer

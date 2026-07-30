@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SimplexNoise, mulberry32 } from './noise.js';
+import { addFireGlow } from './firefield.js';
 
 const CHUNK_SIZE = 80;
 const SEGMENTS = 48;
@@ -1782,6 +1783,11 @@ function addGroundGrain(mat) {
   };
 }
 addGroundGrain(terrainMat);
+// LE SOL S'EMBRASE. C'est lui qui porte la nappe de feu : les billboards de
+// fire.js ne sont que le relief posé dessus. Voir firefield.js — sans ce
+// branchement, la ligne de feu reste une collection de flammes séparées avec du
+// terrain vert entre elles.
+addFireGlow(terrainMat);
 
 // Tout ce qui est POSÉ sur le sol se fond comme lui à la lisière. Sans ça, une
 // fois le terrain dissous, arbres et buissons restaient en découpes nettes
@@ -2606,6 +2612,12 @@ function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpa
     // Le rétroéclairage ne concerne que le haut du brin (les pointes rayonnent)
     .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= vH * vH * (0.25 + 0.35 * vNoise);');
   };
+  // LES BRINS S'EMBRASENT AVEC LE SOL. Sans ça la nappe de feu s'arrêtait à la
+  // surface et la végétation restait verte au milieu du brasier — c'est ce qui
+  // trahissait le plus la « collection de flammes ». L'herbe du front devient
+  // incandescente, et celle qui est juste devant chauffe avant d'être atteinte
+  // (le champ déborde d'environ 3 m sur les cellules encore intactes).
+  addFireGlow(mat);
   return mat;
 }
 
