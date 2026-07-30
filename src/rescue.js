@@ -6,7 +6,7 @@
 // où l'ambulance devra les redéposer. La prise en charge (équipe + embarquement
 // + dépôt) arrive aux phases suivantes.
 import * as THREE from 'three';
-import { heightAt, roadCenterX, villagesNear } from './terrain.js';
+import { heightAt, tentSite, roadCenterX, villagesNear } from './terrain.js';
 
 const THREAT_R = 280;      // feu à moins de X m du village → on évacue (marge d'évac)
 const CHECK_EVERY = 1.4;   // cadence de la vérification de menace (s)
@@ -353,6 +353,9 @@ class RescueSquad {
     this.scene.remove(v.g);
     this.aboard++;
     if (this.sys.onPoof) this.sys.onPoof(v.g.position.x, v.g.position.z);
+    // Annonce du chargement : c'est au moment où quelqu'un monte qu'on veut
+    // savoir où on en est, pas en allant relire un coin du talkie.
+    if (this.sys.onBoard) this.sys.onBoard(this.aboard, this.capacity, this.sys.waiting);
     return true;
   }
 
@@ -531,6 +534,7 @@ export class RescueSystem {
     this.scene = scene;
     this.victims = [];         // { g, x, z, injured, state, village }
     this.tent = null;          // { g, x, z }
+    this.onBoard = null;       // (à bord, capacité, en attente) - branché par main.js
     this._activated = new Set(); // clés de villages déjà évacués (vz arrondi)
     this._check = 0;
     this.saved = 0;            // total déposé au poste médical (monde)
@@ -709,10 +713,11 @@ export class RescueSystem {
   // Poste médical : sur le bord de la route principale, plus loin le long de
   // celle-ci (au-delà du village, dans le sens des z croissants)
   _spawnTent(v) {
-    const tz = v.vz + 220 + (Math.random() * 80);
-    const rx = roadCenterX(tz);
-    const side = v.side; // du même côté que le village pour rester lisible
-    const tx = rx + side * 12;
+    // Emplacement DÉTERMINISTE, connu du terrain : celui-ci y a déjà nivelé et
+    // dégagé une aire de terre battue, reliée à la chaussée par un chemin.
+    // Tiré au hasard, la tente se plantait au milieu du blé.
+    const s = tentSite(v);
+    const tz = s.z, tx = s.x, side = v.side;
     const g = buildTent();
     g.position.set(tx, heightAt(tx, tz), tz);
     // Ouverture (+z local) tournée vers la route (vers -side en x)

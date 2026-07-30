@@ -744,6 +744,18 @@ export class AudioSystem {
         }
       });
     }
+    // Sirènes des ÉQUIPIERS RÉSEAU : elles occupent le canal 3 s'il est libre,
+    // depuis le camion distant le plus proche. Sans ça, un équipier gyros et
+    // deux-tons allumés passait à côté de nous en silence complet.
+    if (s.peers && s.peers.length && !srcs[3]) {
+      let px = 0, py = 0, pz = 0, pm = 'ccf', pd = Infinity;
+      for (const q of s.peers) {
+        if (!q.siren) continue;
+        const d2 = this._dist2(q.x, q.y, q.z);
+        if (d2 < pd) { pd = d2; px = q.x; py = q.y; pz = q.z; pm = q.model; }
+      }
+      if (pd < Infinity) srcs[3] = { x: px, y: py, z: pz, lvl: 0.09, ref: 30, ...tone(pm) };
+    }
     if (this._brigSirenT > 0) {
       // La colonne sonne depuis son camion le plus proche de la caméra
       let bx = 0, by = 0, bz = 0, bd = Infinity;

@@ -37,7 +37,7 @@ export class Gps {
     this._pulse = 0;
   }
 
-  update(dt, car, fire, convoy, yaw) {
+  update(dt, car, fire, convoy, yaw, rescue) {
     this._pulse += dt;
     const px = car.pos.x;
     const pz = car.pos.z;
@@ -119,6 +119,36 @@ export class Gps {
         ctx.arc(x, y, 2.4, 0, Math.PI * 2);
         ctx.fill();
       });
+    }
+
+    // POSTE MÉDICAL : croix rouge sur fond crème, et - dès qu'on transporte
+    // des victimes - un fil pointillé qui indique par où y aller. Hors carte,
+    // le repère est plaqué au bord avec une flèche : on sait toujours où c'est.
+    if (rescue && rescue.tent) {
+      const t = rescue.tent;
+      let x = sx(t.x, t.z), y = sYf(t.x, t.z);
+      const dx = x - C, dy = y - C;
+      const d = Math.hypot(dx, dy);
+      const off = d > RADIUS - 9;
+      if (off) { const k = (RADIUS - 9) / (d || 1); x = C + dx * k; y = C + dy * k; }
+      if (rescue.aboardAll > 0) {
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = 'rgba(226,120,110,0.75)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(C, C);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = '#f3e7cd';
+      ctx.beginPath();
+      ctx.arc(x, y, off ? 5 : 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c8352b';
+      const a = off ? 1.5 : 1.9, b = off ? 4.2 : 5;
+      ctx.fillRect(x - a, y - b, a * 2, b * 2);
+      ctx.fillRect(x - b, y - a, b * 2, a * 2);
     }
 
     // Joueur : chevron bleu au centre, orienté selon le CAP DU VÉHICULE (et

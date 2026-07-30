@@ -5,7 +5,7 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX, setEdgeFade } from './terrain.js';
+import { ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX, setEdgeFade, setGrassPushers, setGrassWind, GRASS_PUSHERS } from './terrain.js';
 import { Car, setNightLights, updateBeaconClock } from './car.js';
 import { Convoy } from './convoy.js';
 import { WaterSystem, jetElevation } from './water.js';
@@ -458,6 +458,7 @@ const lakeScooper = new LakeScooper(scene);
 // Pompier à pied : on descend du CCF, on décroche la lance à l'arrière et on
 // attaque au tuyau. Le tuyau est une corde simulée ET une laisse.
 const foot = new Firefighter(scene);
+const peerAudioBuf = []; // équipiers audibles (sirènes), rempli chaque image
 const heli = new Helicopter(scene);     // hélico bombardier d'eau (outil 3)
 const lightning = new LightningSystem(scene); // foudre de l'outil 4
 const paint = new PaintZone(scene);     // zone peinte de l'outil 3
@@ -496,6 +497,12 @@ const escortRescueToggle = (out) => escortSquadsToggle('ambu', (i) => rescue.squ
 // médical (tente) le long de la route + équipe brancardiers - voir rescue.js
 const rescue = new RescueSystem(scene);
 rescue.onPoof = (x, z) => dust.burst(x, z, 0.6, 7, 0.45);
+// Chargement d'une victime : on annonce l'état de l'ambulance et ce qu'il reste
+rescue.onBoard = (aboard, cap, waiting) => {
+  hud.radioMessage(aboard >= cap
+    ? `Ambulance PLEINE (${aboard}/${cap}) - ${waiting} encore à évacuer`
+    : `${aboard}/${cap} à bord - ${waiting} encore à évacuer`);
+};
 // Escouades des 2 escortes créées DÈS LE LANCEMENT : les bâtir en pleine
 // partie (au moment où un renfort passe en ambulance) provoquerait un à-coup
 rescue.squadFor(0);
@@ -570,6 +577,98 @@ const vehicleWheel = new VehicleWheel((id) => {
 });
 // Pouf de poussière pile au moment où le mesh est remplacé
 car.onTransform = () => dust.burst(car.pos.x, car.pos.z, 2.4, 28);
+
+// --- Herbe couchée : un RUBAN continu qui se relève avec l'âge -----------
+// UNE seule mécanique. Le code d'origine en superposait deux : un « contact vif »
+// recalculé chaque frame sous les roues, parfaitement fluide, et par-dessus une
+// traînée de disques figés déposés tous les mètres, éteinte par min(âge, RANG).
+// Le rang est l'index dans la liste, donc un ENTIER : il sautait d'un cran à
+// chaque dépôt, et la force du disque sautait avec lui - d'où un relevé fluide
+// à un endroit et forcé à côté, dans la même image.
+//
+// Ici la traînée EST le contact vif, prolongé vers l'arrière : chaque voie porte
+// un ruban de capsules dont la tête suit la roue en continu. Plus de dépôts
+// discrets, plus de rang, plus de raccord entre deux systèmes. Seul l'âge
+// relève l'herbe, et il varie continuûment.
+const TRACK_LIFE = 4.5;    // secondes avant redressement complet
+const TRACK_SEG = 5.5;     // longueur d'un tronçon. Une capsule couvre TOUT son
+                           // segment sans trou, là où des disques devaient être
+                           // redeposés tous les mètres pour ne pas perler : 24
+                           // emplacements portent désormais 60 m de traînée par
+                           // voie au lieu de 11.
+const TRACK_SLOTS = GRASS_PUSHERS;   // importé : pas de constante à resynchroniser
+const TRACK_HALF = 0.95;   // demi-voie
+const ss01 = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+const grassTracks = [];         // capsules { x, z, x2, z2, r, born }, récentes en tête
+const pushBuf = [];
+
+// Prolonge les deux tronçons de tête jusqu'aux roues, et en ouvre un neuf quand
+// le précédent a fait sa longueur. Les trains avant et arrière suivent quasiment
+// la même trace : une capsule par CÔTÉ, d'un rayon couvrant les deux essieux.
+function layTracks(v, now, r) {
+  const sx = Math.cos(v.heading), sz = -Math.sin(v.heading);   // latéral
+  if (!v._trkHead) v._trkHead = [null, null];
+  for (let s = 0; s < 2; s++) {
+    const h = s ? -TRACK_HALF : TRACK_HALF;
+    const px = v.pos.x + sx * h, pz = v.pos.z + sz * h;
+    const head = v._trkHead[s];
+    // `now - head.born > 0.5` : le véhicule n'a pas posé de trace la frame
+    // précédente (convoi désactivé, respawn...). Le tronçon a pu être évacué de
+    // la liste entre-temps ; on en ouvre un neuf plutôt que d'allonger un
+    // fantôme, ce qui laisserait la trace muette pendant toute sa longueur.
+    if (head && now - head.born <= 0.5
+        && (px - head.x) ** 2 + (pz - head.z) ** 2 <= TRACK_SEG * TRACK_SEG) {
+      head.x2 = px; head.z2 = pz;
+      // Tant qu'un tronçon est la tête, il est NEUF : son âge ne court qu'à
+      // partir du moment où le véhicule le quitte. C'est ce qui remplace le
+      // « contact vif » : sous la roue, la force vaut toujours 1.
+      head.born = now;
+    } else {
+      // Le nouveau tronçon PART du bout du précédent : le ruban reste continu.
+      const ax = head ? head.x2 : px, az = head ? head.z2 : pz;
+      const seg = { x: ax, z: az, x2: px, z2: pz, r, born: now };
+      v._trkHead[s] = seg;
+      grassTracks.unshift(seg);
+    }
+  }
+}
+
+function updateGrassPushers() {
+  const now = worldTime;
+  if (convoy.active) for (const t of convoy.trucks) layTracks(t, now, 1.3);
+  layTracks(car, now, 1.5);
+  // Les empreintes mortes partent par la queue : la liste est ordonnée du plus
+  // récent au plus ancien, il suffit de tronquer.
+  while (grassTracks.length && now - grassTracks[grassTracks.length - 1].born > TRACK_LIFE) grassTracks.pop();
+
+  pushBuf.length = 0;
+  // Le pompier à pied passe devant : c'est lui qu'on regarde de près. Empreinte
+  // ponctuelle - pas de x2/z2.
+  if (foot.out) pushBuf.push({ x: foot.pos.x, z: foot.pos.z, r: 0.75, force: 0.8 });
+
+  // L'ÂGE, et rien d'autre. Courbe en S sur toute la durée de vie : l'herbe est
+  // à plat sous la roue, puis se redresse continuûment, y compris à l'arrêt.
+  const cand = [];
+  for (const t of grassTracks) {
+    const force = 1 - ss01(0, TRACK_LIFE, now - t.born);
+    if (force <= 0.02) continue;
+    cand.push({ t, force });
+  }
+  // Si les emplacements manquent (convoi entier en train de rouler), ce sont les
+  // tronçons les plus FAIBLES qui sautent - ceux dont la disparition ne se voit
+  // pas. Le tri par récence faisait sauter des tronçons encore pleinement
+  // écrasés, d'une frame à l'autre.
+  const room = TRACK_SLOTS - pushBuf.length;
+  if (cand.length > room) {
+    cand.sort((a, b) => b.force - a.force);
+    cand.length = room;
+  }
+  for (const c of cand) {
+    pushBuf.push({ x: c.t.x, z: c.t.z, x2: c.t.x2, z2: c.t.z2, r: c.t.r, force: c.force });
+  }
+  setGrassPushers(pushBuf);
+}
 // Mêmes poufs pour les renforts : arrivée, départ et changement de modèle
 convoy.onPoof = (x, z) => dust.burst(x, z, 2.4, 28);
 
@@ -737,11 +836,15 @@ window.addEventListener('keydown', (e) => {
       cmdAlt = CMD_ALT_MIN; // zoom à 100 % par défaut (vue au plus près)
       cmdTool = 1;
       unlockPointer(); // la carte se pilote au curseur, pas au regard
-      // Ombres COUPÉES en vue tactique. La carte d'ombre du soleil ne couvre
-      // que ±90 m autour du camion : dézoomé, on voyait le carré net où les
-      // ombres s'arrêtent, posé au milieu du paysage. De haut, elles
-      // n'apportent rien de toute façon.
-      sun.castShadow = false;
+      // Ombres éteintes en vue tactique : la carte d'ombre ne couvre que ±90 m
+      // autour du camion, dézoomé on voyait le carré net où elles s'arrêtent.
+      // On passe par shadow.intensity et NON par castShadow : basculer
+      // castShadow change un #define de shader (NUM_DIR_LIGHT_SHADOWS) et fait
+      // RECOMPILER TOUS LES MATÉRIAUX - c'était le gel au passage en tactique.
+      // autoUpdate coupe en plus le rendu de la carte d'ombre, sans toucher
+      // aux defines.
+      sun.shadow.intensity = 0;
+      sun.shadow.autoUpdate = false;
       edgeAge = 1e9; // profil + fondu recalculés dès la première image
       // Bloom bridé en vue tactique : de haut, les flammes additives d'un grand
       // feu se superposent et blanchissent tout - on calme la floraison.
@@ -1052,7 +1155,9 @@ function exitCommandMode() {
   paint.clear();
   clearSelection();
   dropMarker.hide();
-  sun.castShadow = true; // rendues au retour en vue normale
+  sun.shadow.intensity = 1; // rendues au retour en vue normale
+  sun.shadow.autoUpdate = true;
+  sun.shadow.needsUpdate = true;
   if (foot.out) lockPointer(); // à pied, on récupère le regard libre
   setEdgeFade(0, 0, null, null, 0); // le fondu de lisière n'a de sens qu'en vue tactique
   bloom.strength = (AMBIANCES[settings.ambiance] || AMBIANCES.jour).bloom; // restaure
@@ -1814,6 +1919,7 @@ function updateHUD(dt) {
   hudState.rpm = car.rpm;
   hudState.gear = car.gear;
   hudState.brigadeActive = brigade.active;
+  hudState.canBrigade = mp.canBrigade; // renfort global : réservé au chef de salon
   hudState.fire = fire.info.burning > 0;
   hudState.commandMode = commandMode;
   hudState.tool = cmdTool;
@@ -1835,6 +1941,7 @@ function updateHUD(dt) {
   hudState.aboard = rescue.aboard;      // victimes à bord (ligne Secours)
   hudState.capacity = rescue.capacity;
   hudState.saved = rescue.saved;
+  hudState.waiting = rescue.waiting;    // victimes encore à évacuer
   hudState.convoyActive = convoy.active;
   hudState.escortHeld = heldEscort() !== null;
   hudState.camYaw = camYaw;
@@ -2145,7 +2252,8 @@ function loop() {
 
   // Multijoueur : tourne MÊME en pause - les équipiers continuent de jouer
   // pendant que notre menu est ouvert, leurs camions doivent vivre
-  mp.update(dt, { car, aimValid, aimPoint, firing, paused });
+  mp.update(dt, { car, aimValid, aimPoint, firing, paused,
+    squadOut: troops.deployed || rescue.deployed });
 
   // Menu Paramètres ouvert : on fige la simulation mais on continue de rendre
   if (!paused) {
@@ -2217,6 +2325,8 @@ function loop() {
     // (flashs au sol) une fois passés dans le sharpen et le bloom
     terrain.setGrassShown(!commandMode);
     updateGrass(worldTime);
+    setGrassWind(fire.windX, fire.windZ, fire.windSpeed);
+    updateGrassPushers();
     updateCloudBank(dt, worldTime);
     updateCamera(dt);
     // APRÈS la caméra : la lance se tient devant l'objectif et le repère « F »
@@ -2224,9 +2334,9 @@ function loop() {
     foot.placeViewmodel(camera, commandMode);
     updateCursor();
     updateHUD(dt);
-    gps.update(dt, car, fire, convoy, camYaw);
+    gps.update(dt, car, fire, convoy, camYaw, rescue);
     audio.update(dt, {
-      car, fire, convoy, brigade, heli,
+      car, fire, convoy, brigade, heli, peers: mp.peerAudio(peerAudioBuf),
       canadairs: [canadair, canadair2, canadairAI],
       ambiance: settings.ambiance,
     });

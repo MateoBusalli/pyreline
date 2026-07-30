@@ -1264,6 +1264,7 @@ canvas {
   margin-bottom: 8px;
 }
 
+#mpNick,
 #mpCode {
   flex: 1;
   min-width: 0;
@@ -1279,6 +1280,7 @@ canvas {
   outline: none;
 }
 
+#mpNick:focus,
 #mpCode:focus {
   border-color: var(--gold);
 }

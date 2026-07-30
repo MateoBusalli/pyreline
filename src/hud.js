@@ -435,7 +435,11 @@ export class Hud {
         { k: 'W', l: "tenir : toute l'unité", c: ['KeyZ'] },
       );
     }
-    r.push({ k: 'B', l: s.brigadeActive ? 'renforts déployés' : 'renfort global', c: ['KeyB'] });
+    // Le renfort global est la prérogative du CHEF DE SALON : inutile de
+    // l'annoncer aux autres joueurs, la touche ne leur répondra pas.
+    if (s.canBrigade !== false) {
+      r.push({ k: 'B', l: s.brigadeActive ? 'renforts déployés' : 'renfort global', c: ['KeyB'] });
+    }
     return r;
   }
 
@@ -535,10 +539,12 @@ export class Hud {
     // Décompte SECOURS : au volant de l'ambulance il s'affiche dans l'en-tête
     // du talkie-walkie (branded « SECOURS »), sinon l'en-tête montre « UNITÉ ».
     // Le bloc GPS reste ainsi identique pour tous les véhicules.
-    const rk = s.vehicle === 'ambu' ? `${s.aboard}/${s.capacity}·${s.saved}` : '';
+    const rk = s.vehicle === 'ambu' ? `${s.aboard}/${s.capacity}·${s.saved}·${s.waiting}` : '';
     if (rk !== this._rescueKey) {
       this._rescueKey = rk;
-      this.radioUnit.textContent = rk ? `${s.aboard}/${s.capacity} À BORD · ${s.saved}` : 'UNITÉ';
+      this.radioUnit.textContent = rk
+        ? `${s.aboard}/${s.capacity} À BORD · ${s.waiting} À ÉVACUER · ${s.saved} SAUVÉS`
+        : 'UNITÉ';
       this.radioUnit.classList.toggle('full', !!rk && s.aboard >= s.capacity);
     }
 

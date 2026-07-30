@@ -118,6 +118,7 @@ export class Multiplayer {
     this.id = null;
     this.code = null;
     this.hostId = null;
+    this.nick = '';           // pseudo affiché au-dessus de NOTRE fantôme, chez les autres
     this.peers = new Map();   // id → { car, state, recv, buf, aux }
     this._pool = [];          // camions fantômes rendus, prêts à resservir
     this._planePool = [];     // idem Canadairs / hélicos fantômes
@@ -158,6 +159,51 @@ export class Multiplayer {
   // Le renfort global (touche B) est réservé au chef de salon : c'est lui qui
   // fait autorité sur le feu, sa brigade est la seule dont l'arrosage soit
   // direct. En solo, aucune restriction. (Le convoi C reste ouvert à tous.)
+  // Étiquette de pseudo au-dessus d'un équipier. Peinte au canvas, billboardée
+  // vers la caméra dans update(). On n'en met JAMAIS au-dessus de soi-même :
+  // le but est de savoir qui est qui en face.
+  _setNick(rp, name) {
+    if (!name) { if (rp.label) rp.label.visible = false; return; }
+    if (!rp.label) {
+      const cv = document.createElement('canvas');
+      cv.width = 256; cv.height = 64;
+      rp.labelCv = cv;
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      rp.label = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: tex, transparent: true, depthWrite: false, depthTest: false,
+      }));
+      rp.label.renderOrder = 900;
+      rp.label.scale.set(3.4, 0.85, 1);
+      this.scene.add(rp.label);
+    }
+    const g = rp.labelCv.getContext('2d');
+    g.clearRect(0, 0, 256, 64);
+    g.fillStyle = 'rgba(28,22,16,0.62)';
+    g.beginPath();
+    const r = 16;
+    g.moveTo(r, 4); g.arcTo(252, 4, 252, 60, r); g.arcTo(252, 60, 4, 60, r);
+    g.arcTo(4, 60, 4, 4, r); g.arcTo(4, 4, 252, 4, r); g.closePath(); g.fill();
+    g.fillStyle = '#f3ead6';
+    g.font = 'bold 30px system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(String(name).slice(0, 14), 128, 34);
+    rp.label.material.map.needsUpdate = true;
+    rp.label.visible = true;
+  }
+
+  // Équipiers audibles : position, modèle et sirène. Consommé par audio.js.
+  peerAudio(out) {
+    out.length = 0;
+    for (const rp of this.peers.values()) {
+      if (!rp.car || !rp.car.mesh.visible) continue;
+      out.push({ x: rp.car.pos.x, y: rp.car.pos.y, z: rp.car.pos.z,
+                 model: rp.car.model, siren: !!rp.siren });
+    }
+    return out;
+  }
+
   get canBrigade() {
     return !this.connected || this.isHost;
   }
@@ -336,7 +382,11 @@ export class Multiplayer {
       const car = this._pool.pop() || new Car(this.scene, data.m || 'ccf');
       car.ghost = true;
       if (car.model !== (data.m || 'ccf')) car.setModel(data.m || 'ccf');
-      car._netModel = null; // force le strip des lumières (setModel ré-attache le spot)
+      // Dépouillé À CHAQUE remplacement de mesh, dans le MÊME tour : ajoutées
+      // puis retirées avant le rendu, les lumières ne sont jamais comptées et
+      // aucun matériau n'est recompilé.
+      stripRealLights(car);
+      car.onTransform = () => stripRealLights(car);
       car.mesh.visible = true;
       car.placeAt(data.x, data.z, data.h || 0);
       rp = { car, state: null, recv: 0, buf: [] };
@@ -368,6 +418,7 @@ export class Multiplayer {
     rp.car.mesh.visible = false;
     rp.car.setTorch && rp.car.setTorch(false);
     this._pool.push(rp.car);
+    if (rp.label) { this.scene.remove(rp.label); rp.label.material.map.dispose(); rp.label.material.dispose(); rp.label = null; }
     if (rp.aux) for (const g of rp.aux.values()) this._releaseGhost(g);
     this._setStatus();
     if (announce && this.onEvent) this.onEvent('Un équipier a quitté le secteur');
@@ -390,7 +441,12 @@ export class Multiplayer {
       b: c.beaconsOn ? 1 : 0,
       l: c.lightsOn ? 1 : 0,
       t: c.torchOn ? 1 : 0,
+      // Sirène et équipe débarquée : sans elles, un équipier voyait un camion
+      // muet et portes closes alors qu'il déployait son équipe à côté de lui.
+      w: (c.sirenOn && c.beaconsOn) ? 1 : 0,
+      d: ctx.squadOut ? 1 : 0,
     };
+    if (this.nick) st.n = this.nick;
     if (!ctx.paused && ctx.aimValid && c.cannon) {
       st.a = [+ctx.aimPoint.x.toFixed(1), +ctx.aimPoint.y.toFixed(1), +ctx.aimPoint.z.toFixed(1)];
       st.f = ctx.firing ? 1 : 0;
@@ -419,14 +475,19 @@ export class Multiplayer {
       const p = rp.state;
       const stale = !p || now - rp.recv > STALE_MS;
       car.mesh.visible = !stale;
+      if (rp.label) rp.label.visible = !stale && !!rp.nick;
       if (stale) continue;
+      if (rp.label) rp.label.position.set(car.pos.x, car.pos.y + 3.9, car.pos.z);
 
       // Changement de véhicule : même animation squash/rebond que la roue Tab
+      // Changement de modèle d'un équipier. Le dépouillement des lumières se
+      // fait DANS le même tour que le remplacement du mesh (hook onTransform,
+      // posé à la création du fantôme) : trois.js recompile TOUS les matériaux
+      // dès que le nombre de lumières visibles change, et faire l'ajout à une
+      // image puis le retrait à la suivante en provoquait DEUX à chaque fois -
+      // le gel qu'on ressentait dès qu'un équipier changeait de véhicule.
+      // Ajoutées et retirées avant le rendu, elles ne sont jamais comptées.
       if (p.m && p.m !== car.model && !car._swap) car.swapTo(p.m);
-      if (car._netModel !== car.model) {
-        stripRealLights(car);
-        car._netModel = car.model;
-      }
 
       // --- Interpolation : rendu ~150 ms dans le passé, entre les deux
       // snapshots qui encadrent cet instant. Position et cap sont EXACTS
@@ -438,6 +499,11 @@ export class Multiplayer {
       if (!!p.b !== car.beaconsOn) car.setBeacons(!!p.b);
       car.lightsOn = !!p.l;
       car.setTorch(!!p.t);
+      // Porte d'équipe : elle suit l'état débarqué de l'équipier (le VTP et
+      // l'ambulance ouvrent en déployant), sinon ses portes restaient closes.
+      car.doorOpen = !!p.d;
+      rp.siren = !!p.w;
+      if (p.n !== undefined && rp.nick !== p.n) { rp.nick = p.n; this._setNick(rp, p.n); }
 
       // Lance : même chemin que la brigade (visée balistique + jet). L'eau
       // émise agit sur NOTRE feu local - approximation assumée tant que le
@@ -488,10 +554,9 @@ export class Multiplayer {
         if (!visible) continue;
         // Modèle piloté par les bits 4-6 (voir MODEL_CODES)
         const model = codeModel((g.fl >> 4) & 7);
-        if (car.model !== model && !car._swap) car.setModel(model);
-        if (car._netModel !== car.model) {
-          stripRealLights(car);
-          car._netModel = car.model;
+        if (car.model !== model && !car._swap) {
+          car.setModel(model);
+          stripRealLights(car); // même tour : pas de recompilation de shaders
         }
         sampleBuf(g.buf, rtAux, POSE);
         car.netDrive(dt, POSE.x, POSE.z, POSE.h, POSE.v, 0);
@@ -622,7 +687,8 @@ export class Multiplayer {
           const model = codeModel(((e[5] || 0) >> 4) & 7);
           const car = this._pool.pop() || new Car(this.scene, model);
           if (car.model !== model) car.setModel(model);
-          car._netModel = null;
+          stripRealLights(car);
+          car.onTransform = () => stripRealLights(car);
           car.ghost = true;
           car.mesh.visible = true;
           car.placeAt(e[1], e[2], e[3]);
@@ -682,6 +748,9 @@ export class Multiplayer {
     panel.innerHTML = `
       <div class="settings-title">Multijoueur</div>
       <div class="mp-row">
+        <input id="mpNick" maxlength="14" placeholder="PSEUDO" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="mp-row">
         <input id="mpCode" maxlength="8" placeholder="CODE" spellcheck="false" autocomplete="off">
         <button id="mpJoin" class="mp-act">Rejoindre</button>
       </div>
@@ -693,6 +762,15 @@ export class Multiplayer {
     document.body.appendChild(panel);
     this._panel = panel;
     this._codeInput = panel.querySelector('#mpCode');
+    // Pseudo : mémorisé d'une partie sur l'autre, et diffusé aussitôt aux
+    // équipiers déjà connectés (il part avec chaque état).
+    this._nickInput = panel.querySelector('#mpNick');
+    try { this.nick = localStorage.getItem('pyrNick') || ''; } catch (e) { this.nick = ''; }
+    this._nickInput.value = this.nick;
+    this._nickInput.addEventListener('input', () => {
+      this.nick = this._nickInput.value.trim().slice(0, 14);
+      try { localStorage.setItem('pyrNick', this.nick); } catch (e) { /* mode privé */ }
+    });
     this._statusEl = panel.querySelector('#mpStatus');
     this._leaveBtn = panel.querySelector('#mpLeave');
     this._tpBtn = panel.querySelector('#mpTp');

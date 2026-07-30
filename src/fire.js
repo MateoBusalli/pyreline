@@ -518,6 +518,12 @@ export class FireSystem {
       }
       cells.push([ix, iz]);
       if (this.netSend) this.netSend('tc', cells);
+      // PRÉDICTION LOCALE : on allume AUSSI chez nous, immédiatement. Sans
+      // elle, le client envoyait un message puis attendait que le host
+      // applique et lui réexpédie l'état du CA - un aller-retour complet avant
+      // de voir sa propre ligne. Le contre-feu en devenait inutilisable en
+      // réseau. Le host reste maître : ses transitions écrasent la prédiction.
+      this.netTorch(cells);
       this._lastTorch = { ix, iz }; // optimiste : le host confirme via 'i'
       return;
     }

@@ -71,11 +71,33 @@ export function forestDensity(x, z) {
 }
 
 // Parcellaire agricole : cellules irrégulières, chacune une culture différente
-function fieldPatch(x, z) {
+// Répartition des cultures. ATTENTION au piège corrigé ici : découper le bruit
+// en CINQ TRANCHES ÉGALES ne donne pas cinq cultures également fréquentes. Un
+// bruit se concentre autour de sa moyenne, donc la tranche CENTRALE rafle
+// l'essentiel — et c'était la prairie, qui occupait 41 % des terres. Les champs
+// de céréales, rejetés aux extrémités de la distribution, étaient minoritaires :
+// d'où des campagnes vertes au lieu de dorées.
+// Les seuils ci-dessous sont donc posés sur la distribution RÉELLE, avec le blé
+// au centre. Ordre : 0 blé, 1 semis, 2 prairie, 3 labour, 4 avoine.
+// UNE SEULE bande contiguë par culture. Une culture répartie en deux bandes de
+// part et d'autre du blé cerclait chaque champ d'un anneau de la même culture :
+// labour -> semis -> prairie -> avoine -> BLÉ -> avoine -> prairie. Les
+// parcelles bavaient les unes dans les autres au lieu d'être des blocs nets.
+// Le blé occupe le CENTRE de la distribution, là où le bruit passe le plus de
+// temps : c'est ce qui lui donne la part dominante.
+const FIELD_BANDS = [
+  [0.26, 3],   // labour
+  [0.40, 1],   // jeunes semis
+  [0.63, 0],   // blé
+  [0.78, 4],   // avoine
+  [1.01, 2],   // prairie
+];
+export function fieldPatch(x, z) {
   const p = noise.noise2D(x * 0.0026 + 21, z * 0.0026)
           + noise.noise2D(x * 0.011 + 3, z * 0.011) * 0.22; // bords de parcelle irréguliers
-  const q = Math.floor((p * 0.5 + 0.5) * 5);
-  return Math.min(4, Math.max(0, q));
+  const v = Math.min(1, Math.max(0, p * 0.5 + 0.5));
+  for (const [lim, q] of FIELD_BANDS) if (v < lim) return q;
+  return 2;
 }
 
 // Limite des arbres en montagne (ondule un peu, comme une vraie treeline)
@@ -382,6 +404,12 @@ export function lakeAt(x, z) {
 // Rien ne pousse dans l'eau ni sur la grève. Point de vérité UNIQUE pour
 // l'herbe, les arbres, les cultures et les props : u < 1 = sous l'eau,
 // jusqu'à 1,08 = frange humide et nue du rivage.
+// Aire du poste médical et son chemin : sol nu, rien n'y pousse.
+export function tentBlocks(x, z) {
+  const t = tentQuery(x, z);
+  return t.d < TENT_R + 1 || t.path < TENT_PATH_HALF + 1;
+}
+
 export function lakeBlocks(x, z, u = 1.08) {
   lakeQuery(x, z);
   return lq.l !== null && lq.u < u;
@@ -416,6 +444,46 @@ function lakeHeight(x, z, h) {
   const t = smoothstep(1, LAKE_SHORE, u);
   const bank = l.y + (u - 1) * l.r * 0.09; // la berge monte doucement
   return bank * (1 - t) + h * t;
+}
+
+// ======================== POSTE MÉDICAL AVANCÉ ==============================
+// Chaque bourg a SON emplacement de poste médical, au bord de la piste : une
+// aire de terre battue reliée à la chaussée par un court chemin. Déterministe
+// et connu du terrain, donc l'aire est nivelée, dégagée de toute végétation et
+// peinte AVANT même que la tente n'apparaisse - sinon la tente se plantait au
+// milieu du blé, à moitié dans les épis.
+export const TENT_R = 11;        // rayon de l'aire de terre battue
+const TENT_PATH_HALF = 1.9;      // demi-largeur du chemin d'accès
+
+// Site du poste d'un bourg : sur la piste, en aval du village.
+export function tentSite(v) {
+  const z = v.vz + 250;
+  const rx = roadCenterX(z);
+  return { x: rx + v.side * (TRAIL_HALF + 3 + TENT_R), z, rx };
+}
+
+// Distance normalisée à l'aire (0 au centre, 1 au bord) et au chemin.
+// `d` : distance au centre de l'aire ; `path` : distance à l'axe du chemin.
+const tq = { d: Infinity, path: Infinity };
+function tentQuery(x, z) {
+  tq.d = Infinity; tq.path = Infinity;
+  const ci = Math.floor(z * INV_VCELL);
+  for (let c = ci - 1; c <= ci + 1; c++) {
+    const v = villageForCell(c);
+    if (v === null) continue;
+    const s = tentSite(v);
+    if (Math.abs(z - s.z) > TENT_R + 26) continue;
+    const d = Math.hypot(x - s.x, z - s.z);
+    if (d < tq.d) tq.d = d;
+    // Chemin : segment droit de la chaussée jusqu'au bord de l'aire
+    const a = s.rx + v.side * TRAIL_HALF, b = s.x - v.side * TENT_R;
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    if (x >= lo - 1 && x <= hi + 1) {
+      const p = Math.abs(z - s.z);
+      if (p < tq.path) tq.path = p;
+    }
+  }
+  return tq;
 }
 
 // ============================== VILLAGES ====================================
@@ -1154,6 +1222,29 @@ export function heightAt(x, z) {
     if (dzv > v.zBand || dzv < -v.zBand) continue;
     h = villageHeight(v, x, z, h);
   }
+  // Poste médical : l'aire est NIVELÉE (une tente sur un dos d'âne, non) et le
+  // chemin d'accès aplani jusqu'à la chaussée.
+  {
+    const t = tentQuery(x, z);
+    if (t.d < TENT_R + 8) {
+      const k = 1 - smoothstep(TENT_R - 2, TENT_R + 8, t.d);
+      if (k > 0) {
+        const ci2 = Math.floor(z * INV_VCELL);
+        for (let c = ci2 - 1; c <= ci2 + 1; c++) {
+          const v = villageForCell(c);
+          if (!v) continue;
+          const s = tentSite(v);
+          if (Math.abs(z - s.z) > TENT_R + 26) continue;
+          h = h * (1 - k) + (terrainCoarse(s.x, s.z) + 0.15) * k;
+          break;
+        }
+      }
+    }
+    if (t.path < TENT_PATH_HALF + 2.5) {
+      const k = 1 - smoothstep(TENT_PATH_HALF, TENT_PATH_HALF + 2.5, t.path);
+      h -= 0.06 * k; // léger creux de chemin roulé
+    }
+  }
   // Lacs en DERNIER : la cuvette et sa berge écrasent le micro-relief, sinon
   // le fond du lac ondulerait et la ligne de rivage serait dentelée. Les
   // bourgs, eux, ne peuvent pas tomber sur un lac (veto dans buildVillage).
@@ -1176,8 +1267,11 @@ export function slopeAt(x, z, target = new THREE.Vector2()) {
 // ============================ COULEURS DU SOL ===============================
 // Palette « Firewatch » : verts olive/sauge réchauffés, moins saturés que le
 // vert jouet d'origine - le monde tire vers l'affiche de parc national
-const cGrassA = new THREE.Color('#7cab49');
-const cGrassB = new THREE.Color('#9dbe5e');
+// Sol accordé aux brins : l'écart A/B était surtout un écart de JAUNE, si bien
+// que les brins verts se détachaient sur un fond olive - l'effet « poil sur la
+// peau ». Resserrés vers le vert, sol et herbe se lisent comme une seule masse.
+const cGrassA = new THREE.Color('#699a41');
+const cGrassB = new THREE.Color('#7aa94b');
 const cGrassDark = new THREE.Color('#5d8a3c'); // creux d'herbe plus sombres
 const cLitter = new THREE.Color('#8a6f45');    // tapis de feuilles sous les arbres
 const cDry = new THREE.Color('#c9bd6a');
@@ -1190,7 +1284,9 @@ const tmpColor = new THREE.Color();
 const fieldTmp = new THREE.Color();
 
 // Cultures : blé mûr, jeunes pousses, prairie de fauche, labour, avoine
-const CROP_COLORS = ['#d3bd60', '#a8c85e', '#6fae4b', '#9c7a4e', '#c9d06a']
+// Sols de culture ASSOMBRIS pour le blé et l'avoine : à '#d3bd60' le sol avait
+// exactement la teinte des épis, qui disparaissaient dedans.
+const CROP_COLORS = ['#b3a152', '#a8c85e', '#6fae4b', '#9c7a4e', '#abb15a']
   .map((c) => new THREE.Color(c));
 
 function fieldColor(wx, wz, target) {
@@ -1253,6 +1349,15 @@ function vertexColor(wx, wz, h, ny, jitter) {
     // voile de sol tassé TRÈS léger : sinon tout le bourg vire au beige
     tmpColor.lerp(cVillageGround, 0.2 * (1 - smoothstep(0.35, 1, q.dcN)));
   }
+  // Poste médical : aire de terre battue et chemin d'accès, pour que la tente
+  // ne se plante pas au milieu du blé.
+  {
+    const t = tentQuery(wx, wz);
+    const pad = 1 - smoothstep(TENT_R - 2.5, TENT_R + 1.5, t.d);
+    const path = 1 - smoothstep(TENT_PATH_HALF, TENT_PATH_HALF + 1.2, t.path);
+    const k = Math.max(pad, path);
+    if (k > 0) tmpColor.lerp(cVillageGround, k * 0.9);
+  }
   // Lacs : vasière sombre sous l'eau, grève claire sur la frange découverte.
   // La transition est calée sur u (distance normalisée au rivage), donc elle
   // épouse exactement le contour lobé au lieu de baver en cercle.
@@ -1280,6 +1385,36 @@ function vertexColor(wx, wz, h, ny, jitter) {
 const trunkGeo = new THREE.CylinderGeometry(0.3, 0.46, 2.4, 6);
 trunkGeo.translate(0, 1.2, 0);
 
+// Hauteur normalisée DANS le houppier (0 au plus bas du feuillage, 1 à la
+// cime), estampée par géométrie. C'est ce qui manquait au feuillage : le
+// dégradé ne reposait que sur la NORMALE (vUpN), qui sculpte la forme mais ne
+// distingue pas le haut du bas de l'arbre. La référence, elle, a des cimes
+// très claires et des dessous franchement à l'ombre.
+function stampCanopyHeight(g) {
+  g.computeBoundingBox();
+  const y0 = g.boundingBox.min.y, y1 = g.boundingBox.max.y;
+  const p = g.attributes.position;
+  const a = new Float32Array(p.count);
+  const inv = 1 / Math.max(1e-4, y1 - y0);
+  for (let i = 0; i < p.count; i++) a[i] = (p.getY(i) - y0) * inv;
+  g.setAttribute('aCanopy', new THREE.BufferAttribute(a, 1));
+
+  // Teinte propre à CHAQUE FACETTE. C'est ce qui sépare un feuillage stylisé
+  // d'une boule polygonale : sans ça, toutes les faces partagent le vert de
+  // l'instance et le houppier se lit comme un volume froissé. Teintées une à
+  // une, les facettes deviennent des paquets de feuilles. Les géométries sont
+  // NON INDEXÉES (icosphères fusionnées), donc 3 sommets consécutifs = 1 face.
+  const f = new Float32Array(p.count);
+  let seed = 0x2545f491;
+  for (let i = 0; i < p.count; i += 3) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const t = seed / 4294967296;
+    f[i] = f[i + 1] = f[i + 2] = t;
+  }
+  g.setAttribute('aFacet', new THREE.BufferAttribute(f, 1));
+  return g;
+}
+
 // Canopée moelleuse : amas de sphères bosselées fusionnées, shading lissé.
 function softCanopy(blobs) {
   const parts = blobs.map(({ r, x = 0, y, z = 0, sx = 1, sy = 1, sz = 1, detail = 1 }) => {
@@ -1295,7 +1430,7 @@ function softCanopy(blobs) {
   });
   const merged = mergeGeometries(parts);
   merged.computeVertexNormals();
-  return merged;
+  return stampCanopyHeight(merged);
 }
 
 // Conifère : boules empilées et décroissantes → cône doux et touffu
@@ -1325,34 +1460,6 @@ baleGeo.rotateZ(Math.PI / 2);
 baleGeo.translate(0, 0.75, 0);
 // Touffe de céréales : cinq tiges inclinées coiffées d'un épi - instanciée en
 // rangs alignés sur les bandes peintes au sol, les champs poussent en 3D
-function makeWheatGeo() {
-  const parts = [];
-  const N = 6; // touffe plus fournie (compromis densité champ / coût par touffe)
-  for (let i = 0; i < N; i++) {
-    const a = (i / N) * Math.PI * 2 + 0.7;
-    const rr = i === 0 ? 0 : 0.10 + (i % 3) * 0.06;
-    const h = 0.80 + ((i * 37) % 10) * 0.03;
-    const stem = new THREE.CylinderGeometry(0.014, 0.024, h, 3, 1, true).toNonIndexed();
-    stem.translate(0, h / 2, 0);
-    // Épi plein qui penche vers l'avant (le grain pèse) : deux octaèdres empilés
-    const ear1 = new THREE.OctahedronGeometry(0.06, 0);
-    ear1.scale(1.0, 2.6, 1.0);
-    ear1.translate(0, h + 0.14, 0);
-    const ear2 = new THREE.OctahedronGeometry(0.05, 0);
-    ear2.scale(0.85, 1.8, 0.85);
-    ear2.translate(0, h + 0.30, 0);
-    const head = mergeGeometries([ear1, ear2]);
-    head.rotateX(0.5);                    // l'épi retombe
-    head.translate(0, 0, 0.05);
-    const stalk = mergeGeometries([stem, head]);
-    stalk.rotateZ(0.12 + ((i * 53) % 10) * 0.016);
-    stalk.rotateY(a);
-    stalk.translate(Math.cos(a) * rr, 0, Math.sin(a) * rr);
-    parts.push(stalk);
-  }
-  return mergeGeometries(parts);
-}
-const wheatGeo = makeWheatGeo();
 // Jeune semis : petite motte verte aplatie, en lignes bien nettes
 // Jeune pousse : petite touffe de 3 feuilles dressées et écartées (plus un
 // semis crédible qu'un caillou vert). Bas-poly, plantée dense en rangs.
@@ -1365,7 +1472,9 @@ const sproutGeo = (() => {
     leaf.rotateY(i * 2.2);
     parts.push(leaf);
   }
-  return mergeGeometries(parts);
+  // Même attribut que les houppiers : sans lui, l'attribut manquant vaudrait 0
+  // côté GPU et les jeunes pousses sortiraient uniformément à la teinte d'ombre.
+  return stampCanopyHeight(mergeGeometries(parts));
 })();
 // Souche : petit fût évasé coupé net
 const stumpGeo = new THREE.CylinderGeometry(0.34, 0.5, 0.55, 7);
@@ -1455,7 +1564,7 @@ const fenceGeo = (() => {
   return mergeGeometries(parts);
 })();
 
-const SHARED_GEOS = new Set([trunkGeo, pineGeo, blobGeo, bushGeo, rockGeo, baleGeo, wheatGeo, sproutGeo, stumpGeo, logGeo]);
+const SHARED_GEOS = new Set([trunkGeo, pineGeo, blobGeo, bushGeo, rockGeo, baleGeo, sproutGeo, stumpGeo, logGeo]);
 for (const hv of HOUSE_VARIANTS) {
   SHARED_GEOS.add(hv.body); SHARED_GEOS.add(hv.roof);
   SHARED_GEOS.add(hv.glass); SHARED_GEOS.add(hv.wood);
@@ -1470,11 +1579,48 @@ const deadMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: 
 const leafMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
 leafMat.onBeforeCompile = (shader) => {
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nvarying float vUpN;')
-    .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvUpN = normalize(objectNormal).y;');
+    .replace('#include <common>', /* glsl */ `#include <common>
+      attribute float aCanopy;
+      attribute float aFacet;
+      varying float vUpN; varying float vCan; varying float vTint; varying float vFacet;
+      float lhash(vec2 p) { return fract(sin(dot(mod(p, 256.0), vec2(41.3, 289.1))) * 7919.0); }
+      float lnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(lhash(i), lhash(i + vec2(1.0, 0.0)), f.x),
+                   mix(lhash(i + vec2(0.0, 1.0)), lhash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }`)
+    .replace('#include <beginnormal_vertex>', /* glsl */ `#include <beginnormal_vertex>
+      vUpN = normalize(objectNormal).y;
+      vCan = aCanopy;
+      vFacet = aFacet;
+      // Position MONDE de l'arbre : instanceMatrix seule est relative au chunk,
+      // le bruit se répéterait alors à l'identique dans chaque chunk (coutures).
+      vec4 wOrigin = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      vTint = lnoise(wOrigin.xz * 0.018);`);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nvarying float vUpN;')
-    .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= mix(0.66, 1.14, clamp(vUpN * 0.5 + 0.5, 0.0, 1.0));');
+    .replace('#include <common>', '#include <common>\nvarying float vUpN;\nvarying float vCan;\nvarying float vTint;\nvarying float vFacet;')
+    .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+      // 1. DÉGRADÉ VERTICAL : cime éclairée, dessous à l'ombre. C'est le terme
+      //    dominant, et celui qui manquait — la normale seule ne le donne pas.
+      float can = smoothstep(0.05, 0.78, vCan);
+      diffuseColor.rgb *= mix(0.74, 1.22, can);
+      // 2. Cimes plus CHAUDES : la référence tire au vert-jaune en haut.
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.14, 1.05, 0.70), can * 0.34);
+      // 3. Bruit SPATIAL large : les arbres voisins partagent leur teinte, au
+      //    lieu du confetti que produit un tirage indépendant par arbre.
+      diffuseColor.rgb *= mix(0.93, 1.07, vTint);
+      // 4. Normale, conservée mais adoucie : elle sculpte, elle ne tranche plus.
+      diffuseColor.rgb *= mix(0.89, 1.10, clamp(vUpN * 0.5 + 0.5, 0.0, 1.0));
+      // 5. TEINTE PAR FACETTE : chaque triangle devient un paquet de feuilles.
+      //    Sans ce terme, le houppier est un volume uniforme — « que des
+      //    polygones ». Les facettes du dessus virent aussi plus clair/chaud,
+      //    celles du dessous restent sourdes : la cime accroche la lumière.
+      float fv = vFacet;
+      diffuseColor.rgb *= mix(0.80, 1.18, fv);
+      diffuseColor.rgb = mix(diffuseColor.rgb,
+                             diffuseColor.rgb * vec3(1.10, 1.04, 0.78),
+                             fv * can * 0.30);`);
 };
 const rockMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true });
 const baleMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
@@ -1486,25 +1632,6 @@ const houseGlassMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatSha
 // Blé et avoine : le champ ONDULE. Des vagues de vent longues traversent la
 // parcelle, les épis se couchent puis se redressent (bend ∝ hauteur²), avec un
 // léger frisson par touffe. C'était le grand absent : le blé était figé.
-const wheatMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
-wheatMat.userData.uTime = { value: 0 };
-wheatMat.onBeforeCompile = (shader) => {
-  shader.uniforms.uTime = wheatMat.userData.uTime;
-  shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nuniform float uTime;')
-    .replace('#include <begin_vertex>', /* glsl */ `#include <begin_vertex>
-      vec3 iWpos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-      float wRnd = fract(sin(iWpos.x * 12.9898 + iWpos.z * 78.233) * 43758.5453);
-      float wph = iWpos.x * 0.09 + iWpos.z * 0.07 + uTime * 1.15;
-      // Grande houle + houle secondaire décalée → le champ roule, pas de pulsation nette
-      float wave = sin(wph) + 0.45 * sin(wph * 1.7 + 2.1);
-      float frisson = sin(uTime * 5.0 + wRnd * 25.0) * 0.15;
-      float hh = clamp(position.y / 1.0, 0.0, 1.0);
-      float wbend = (wave * 0.22 + frisson * 0.06) * hh * hh;
-      transformed.x += wbend;
-      transformed.z += 0.55 * wbend;
-      transformed.y -= abs(wbend) * 0.25;`);
-};
 const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
 // Piste en ombrage LISSÉ : en flat shading, chaque facette inclinée par une
 // ornière devenait une tache sombre polygonale - lissée, l'ornière redevient
@@ -1633,7 +1760,24 @@ function addGroundGrain(mat) {
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
   float g1 = texture2D(uGrain, vWxz * 0.16).r;   // granulation fine
   float g2 = texture2D(uGrain, vWxz * 0.013).r;  // taches larges (magnifiées = douces)
-  diffuseColor.rgb *= 0.96 + (g1 - 0.5) * 0.10 + (g2 - 0.5) * 0.14;`);
+  diffuseColor.rgb *= 0.96 + (g1 - 0.5) * 0.10 + (g2 - 0.5) * 0.14;
+  // SOL VÉGÉTAL : au-delà de la portée des lames, c'est le sol qui doit lire
+  // « herbe » ou « champ ». Un aplat en facettes trahissait la limite d'un
+  // trait net. Deux motifs fins s'ajoutent, dont un ÉTIRÉ qui évoque le sens
+  // des brins. Le masque compare le vert au rouge en RATIO, pas en écart : il
+  // retient ainsi l'herbe (vert >> rouge) ET les chaumes dorés (vert ~ rouge),
+  // tout en écartant la terre, le sol tassé des bourgs et le bitume, qui tirent
+  // nettement plus au rouge ou au gris.
+  // Deux conditions. Le vert domine le rouge -> écarte la terre, le sol tassé
+  // des bourgs et la piste. Le vert domine aussi le bleu -> écarte les GRIS
+  // (bitume, roche), que le seul ratio laissait passer à pleine puissance.
+  float grassy = smoothstep(0.74, 0.90, diffuseColor.g / max(diffuseColor.r, 0.001))
+               * smoothstep(0.10, 0.26, diffuseColor.g - diffuseColor.b);
+  if (grassy > 0.0) {
+    float m1 = texture2D(uGrain, vWxz * 1.30).r;                       // moucheté serré
+    float m2 = texture2D(uGrain, vec2(vWxz.x * 2.7, vWxz.y * 0.55)).r; // stries
+    diffuseColor.rgb *= 1.0 + ((m1 - 0.5) * 0.20 + (m2 - 0.5) * 0.15) * grassy;
+  }`);
     addEdgeFade(shader);
   };
 }
@@ -1645,7 +1789,7 @@ addGroundGrain(terrainMat);
 // venait d'effacer. (L'herbe est masquée en vue tactique, elle n'y passe pas.)
 // (les clôtures partagent houseWoodMat ; lakeMat est traité à sa déclaration,
 // plus bas dans le fichier)
-for (const m of [trunkMat, deadMat, leafMat, rockMat, baleMat, wheatMat,
+for (const m of [trunkMat, deadMat, leafMat, rockMat, baleMat,
                  houseWallMat, houseRoofMat, houseWoodMat, houseGlassMat]) {
   fadeAtEdge(m);
 }
@@ -1689,12 +1833,14 @@ trailMat.onBeforeCompile = (shader) => {
   addEdgeFade(shader);
 };
 
-const PINE_COLORS = ['#3a7350', '#49824a', '#2f6247', '#578b46', '#3f7053'].map((c) => new THREE.Color(c));
-const BLOB_COLORS = ['#6aa64f', '#82b558', '#98bf63', '#5f9a52'].map((c) => new THREE.Color(c));
-const BUSH_COLORS = ['#5c9448', '#71a550', '#4d854b'].map((c) => new THREE.Color(c));
+// Palettes RESSERRÉES en clarté : la variation d'un arbre à l'autre vient
+// désormais du bruit spatial du shader, qui la fait partager aux voisins. Des
+// clartés très écartées par instance redonnaient l'effet confetti.
+const PINE_COLORS = ['#4a8659', '#508d55', '#447c54', '#569355'].map((c) => new THREE.Color(c));
+const BLOB_COLORS = ['#7ab355', '#86bd5e', '#74ad57', '#81b852'].map((c) => new THREE.Color(c));
+const BUSH_COLORS = ['#6aa350', '#72aa55', '#649d52'].map((c) => new THREE.Color(c));
 const ROCK_COLORS = ['#a99f93', '#948b80', '#b5aca0'].map((c) => new THREE.Color(c));
 const STRAW_COLORS = ['#dcbd72', '#cfa95c', '#e3c987'].map((c) => new THREE.Color(c));
-const OAT_COLORS = ['#c4ca6c', '#b8c161', '#cdd37a'].map((c) => new THREE.Color(c));
 const SPROUT_COLORS = ['#7cbf4e', '#8fca5a', '#6cb047'].map((c) => new THREE.Color(c));
 const DEADWOOD_COLORS = ['#8a7a5f', '#7b6a52', '#96856a'].map((c) => new THREE.Color(c));
 // Villages : façades crème/ocre, toits terre cuite, volets pastel du Midi
@@ -1708,7 +1854,7 @@ const cGlassDark = new THREE.Color('#3a372e');
 // casse la répétition des 4-5 teintes quand une forêt entière est à l'écran
 function vary(rng, base) {
   const c = base.clone();
-  c.offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.12, (rng() - 0.5) * 0.07);
+  c.offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.10, (rng() - 0.5) * 0.035);
   return c;
 }
 
@@ -2056,77 +2202,447 @@ function buildVillageRoads(v, originX, originZ, group) {
 
 // --- Herbe : brins courbes instanciés qui ondulent au vent, dégradé racine
 // sombre → pointe dorée, variation par brin. Vent animé dans le vertex shader.
-const GRASS_H = 0.46;
-// Brin en lame courbée sur 5 paliers : large à la base, effilée en pointe, bien
-// arquée vers l'avant - lisible isolé, veloutée en masse.
-function makeBladeGeo() {
-  const ys = [0, 0.12, 0.24, 0.36, GRASS_H];
-  const hw = [0.070, 0.058, 0.044, 0.024, 0.0]; // largeur qui s'affine vers la pointe
-  const cz = [0, 0.03, 0.08, 0.15, 0.24];       // courbe qui s'accentue en montant
+// PELOUSE RASE. La hauteur est ce qui sépare une pelouse d'une prairie : à
+// 46 cm avec une dispersion de 0,22 m à 1,41 m, la masse se lisait en poils
+// épars. Le registre « végétation haute » reste tenu par le blé, ce qui rend
+// enfin le contraste pelouse / champ lisible.
+const GRASS_H = 0.42;
+const TUFT_N = 12;    // lames par touffe : la référence pousse en PAQUETS denses
+const TUFT_R = 0.20;  // rayon du paquet au sol
+
+// Une LAME : quad LARGE à pointe ARRONDIE. La référence n'est pas faite de
+// brins effilés en volume mais de sprites 2D — d'où la largeur et le sommet
+// rond. 6 paliers, dont deux resserrés en haut pour arrondir la pointe.
+function makeBladeGeo(h, w, curve = 1) {
+  // 4 paliers seulement : à cette densité le nombre de sommets par lame décide
+  // de tout. Le sommet reste arrondi (dernière largeur non nulle, jamais une
+  // pointe), ce qui est LA signature de la référence.
+  const t  = [0, 0.42, 0.78, 1.0];       // paliers, en fraction de hauteur
+  const rw = [0.78, 1.00, 0.94, 0.46];   // large, puis sommet arrondi
+  // Cambrure, en fraction de la hauteur. À 0.80 la pointe partait à 80 % de la
+  // hauteur vers l'avant : brins couchés, touffe plus large que haute, lue en
+  // étoile depuis la caméra de poursuite. L'originale valait 0,24/0,46 ≈ 0.52.
+  // `curve` module la cambrure : elle vaut une fraction de la HAUTEUR, donc une
+  // lame haute part d'autant plus loin. Un épi de blé doit rester droit.
+  const rc = [0, 0.06 * curve, 0.20 * curve, 0.34 * curve];
   const pos = [];
-  for (let i = 0; i < ys.length; i++) pos.push(-hw[i], ys[i], cz[i], hw[i], ys[i], cz[i]);
+  for (let i = 0; i < t.length; i++) {
+    const y = t[i] * h, z = rc[i] * h, x = rw[i] * w;
+    pos.push(-x, y, z, x, y, z);
+  }
   const idx = [];
-  for (let i = 0; i < ys.length - 1; i++) {
+  for (let i = 0; i < t.length - 1; i++) {
     const a = i * 2;
     idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setIndex(idx);
-  g.computeVertexNormals();
   return g;
 }
-const bladeGeo = makeBladeGeo();
+
+// TOUFFE en CROIX : TUFT_N lames qui se TRAVERSENT, réparties sur 180° (elles
+// sont DoubleSide, donc 180° couvrent tout le tour). C'est la parade classique
+// aux sprites 2D : une lame plate s'efface vue par la tranche, des lames
+// croisées gardent une silhouette pleine sous tout angle - et sans les faire
+// pivoter vers la caméra, ce qui se verrait puisque la caméra orbite.
+// L'éventail précédent, lui, étalait les lames au sol : vu d'en haut, des étoiles.
+// height : hauteur de référence des lames. lean : inclinaison maximale — le blé
+// se tient plus droit que l'herbe. wide : largeur des lames.
+function makeTuftGeo(height = GRASS_H, n = TUFT_N, radius = TUFT_R, lean = 0.34, wide = 0.036, curve = 1) {
+  const pos = [], idx = [];
+  let seed = 1337;                                  // paquet FIGÉ : même touffe partout,
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296; // variété par l'instance
+  for (let b = 0; b < n; b++) {
+    const h = height * (0.58 + 0.52 * rnd());       // hauteurs mêlées dans le paquet
+    const g = makeBladeGeo(h, wide + 0.018 * rnd(), curve);
+    g.rotateX(0.05 + lean * rnd());                 // inclinaisons variées, sans coucher
+    g.rotateY(rnd() * Math.PI * 2);                 // orientations tous azimuts : le paquet
+                                                    // garde une silhouette pleine sous tout
+                                                    // angle, sans pivoter vers la caméra
+    const a = rnd() * Math.PI * 2;
+    const r = radius * Math.sqrt(rnd());            // √ : répartition uniforme sur le disque
+    g.translate(Math.cos(a) * r, 0, Math.sin(a) * r);
+    const p = g.getAttribute('position');
+    const base = pos.length / 3;
+    for (let i = 0; i < p.count; i++) pos.push(p.getX(i), Math.max(0, p.getY(i)), p.getZ(i));
+    for (const k of g.getIndex().array) idx.push(base + k);
+    g.dispose();
+  }
+  const t = new THREE.BufferGeometry();
+  t.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  t.setIndex(idx);
+  t.computeVertexNormals();
+  return t;
+}
+const bladeGeo = makeTuftGeo();
+// Hauteur RÉELLE de la touffe : les brins sont inclinés, elle culmine donc bien
+// en dessous de GRASS_H. Le shader normalise vH là-dessus, sinon le dégradé et
+// le rétroéclairage se calent sur une hauteur que la géométrie n'atteint jamais.
+bladeGeo.computeBoundingBox();
+const TUFT_H = bladeGeo.boundingBox.max.y;
 
 // Émissif chaud, modulé aux seules pointes dans le shader : fausse la lumière
 // qui traverse le brin (rétroéclairage), la prairie « respire » au soleil.
-const grassMat = new THREE.MeshStandardMaterial({
-  color: '#ffffff', roughness: 0.78, side: THREE.DoubleSide,
-  emissive: new THREE.Color(0.10, 0.16, 0.05),
-});
-grassMat.userData.uTime = { value: 0 };
-grassMat.onBeforeCompile = (shader) => {
-  shader.uniforms.uTime = grassMat.userData.uTime;
+// Palette écrite en sRGB (comme toutes les couleurs du projet) puis convertie
+// en LINÉAIRE pour le GLSL. Le shader multiplie un albédo déjà linéaire : des
+// constantes choisies à l'œil en sRGB en ressortaient ~2x trop claires, alors
+// que le sol, lui, passe par THREE.Color et EST converti. D'où des brins qui
+// tranchaient sur le sol au lieu de s'y fondre.
+const glslCol = (hex) => {
+  const c = new THREE.Color(hex);
+  return `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`;
+};
+// Empreintes qui couchent l'herbe. Chaque emplacement est une CAPSULE : un
+// segment AB muni d'un rayon, et non plus un disque. C'est ce qui change tout
+// pour la traînée. Avec des disques, il fallait en déposer un tous les mètres
+// pour que la trace ne perle pas, donc 24 emplacements ne couvraient qu'une
+// dizaine de mètres derrière le véhicule. Une capsule couvre TOUT son segment
+// sans discontinuité : le même budget porte une traînée plusieurs fois plus
+// longue, et la tête de la traînée SUIT la roue au lieu d'être redéposée par
+// à-coups. Coût : une boucle bornée par sommet, sautée d'un bloc pour les
+// touffes hors du cercle englobant (uPushArea).
+export const GRASS_PUSHERS = 24;
+// Uniformes PARTAGÉS par l'herbe et le blé : même horloge de vent, mêmes
+// empreintes de roues. Un véhicule couche donc les deux sans code en double.
+const uTimeU = { value: 0 };
+const uPushU = { value: Array.from({ length: GRASS_PUSHERS }, () => new THREE.Vector4(0, 0, 0, 0)) };
+const uPushRFU = { value: Array.from({ length: GRASS_PUSHERS }, () => new THREE.Vector2(0, 0)) };
+const uPushAreaU = { value: new THREE.Vector3(0, 0, 0) };
+// Repère du LOD de densité : le point d'où le ChunkManager mesure la distance
+// des tuiles. Le shader DOIT partir du même point que lui, pas de la caméra -
+// celle-ci est 15 m en arrière du véhicule, et les deux mesures ne tomberaient
+// jamais d'accord sur la densité d'une tuile.
+const uLodCU = { value: new THREE.Vector2(0, 0) };
+// Vent : xy = direction (unitaire), z = force 0,3 (faible) à 0,95 (fort). Même
+// vent que celui qui pousse le feu, pour que le champ et les flammes racontent
+// la même chose.
+const uWindU = { value: new THREE.Vector3(0, 1, 0.6) };
+
+// Vent courant, appelé chaque frame par la boucle de jeu.
+export function setGrassWind(dx, dz, speed) {
+  const l = Math.hypot(dx, dz) || 1;
+  uWindU.value.set(dx / l, dz / l, speed);
+}
+// Largeur de la croissance, exprimée en FRACTION DE DENSITÉ. Une touffe sort de
+// terre pendant que la densité de sa tuile progresse de ce montant : vers 30 m
+// la densité gagne 2,5 points par mètre, donc 0,10 correspond à ~4 m parcourus.
+const GROW_W = 0.10;
+
+// Déclare ce qui couche l'herbe cette frame : [{ x, z, x2, z2, r, force }], au
+// plus GRASS_PUSHERS. Une empreinte est une CAPSULE : le segment (x,z)-(x2,z2)
+// muni d'un rayon. x2/z2 omis = empreinte ponctuelle (pompier à pied). Un
+// segment couvre tout son parcours sans discontinuité, là où des disques
+// devaient être redéposés tous les mètres pour ne pas perler - c'est ce qui
+// permet une traînée LONGUE sans multiplier les emplacements.
+// Les emplacements non fournis sont neutralisés (rayon 0), et le cercle
+// englobant est recalculé pour que le shader saute la boucle ailleurs.
+export function setGrassPushers(list) {
+  const v = uPushU.value, rf = uPushRFU.value;
+  let cx = 0, cz = 0, k = 0;
+  for (let i = 0; i < GRASS_PUSHERS; i++) {
+    const p = list && list[i];
+    if (p && p.r > 0) {
+      const bx = p.x2 === undefined ? p.x : p.x2;
+      const bz = p.z2 === undefined ? p.z : p.z2;
+      v[i].set(p.x, p.z, bx, bz);
+      rf[i].set(p.r, p.force === undefined ? 1 : p.force);
+      cx += (p.x + bx) * 0.5; cz += (p.z + bz) * 0.5; k++;
+    } else { v[i].set(0, 0, 0, 0); rf[i].set(0, 0); }
+  }
+  const area = uPushAreaU.value;
+  if (!k) { area.set(0, 0, 0); return; }
+  cx /= k; cz /= k;
+  // Le cercle doit contenir les DEUX bouts de chaque capsule, pas son milieu.
+  let rad = 0;
+  for (let i = 0; i < GRASS_PUSHERS; i++) {
+    if (rf[i].x <= 0) continue;
+    const s = v[i];
+    rad = Math.max(rad, Math.hypot(s.x - cx, s.y - cz) + rf[i].x,
+                        Math.hypot(s.z - cx, s.w - cz) + rf[i].x);
+  }
+  area.set(cx, cz, rad);
+}
+
+// Fabrique de matériau de végétation en lames. L'herbe et le blé ne diffèrent
+// que par la hauteur de référence, les deux couleurs du dégradé et l'amplitude
+// du vent : tout le reste (bruit spatial, écrasement, fondu) est commun.
+// Trois leviers de teinte, laissés à leur valeur d'origine par défaut :
+// `dry`    : part de doré prise par les plaques sèches (registre des céréales) ;
+// `noiseLo`: plancher des plaques sombres ;
+// `upBias` : redresse la normale d'éclairage vers le CIEL. Une lame est un quad
+//   vertical : sa normale est horizontale, elle n'accroche donc presque pas le
+//   soleil (N·L ≈ 0) et reçoit la moitié de la couleur de SOL de la lumière
+//   hémisphérique, un olive-jaune (#9ab86a). Monter ce réglage éclaircit et
+//   verdit la masse d'un bloc, sans toucher à l'albédo.
+function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpan = 0.48,
+                        dry = 0.30, noiseLo = 0.74, upBias = 0 }) {
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#ffffff', roughness: 0.78, side: THREE.DoubleSide,
+    emissive: new THREE.Color(emissive[0], emissive[1], emissive[2]),
+  });
+  mat.userData.uTime = uTimeU;
+  // INDISPENSABLE. Par défaut, Material.customProgramCacheKey() renvoie
+  // `this.onBeforeCompile.toString()` - la SOURCE de la fonction. Nos quatre
+  // matériaux de végétation sortent tous de cette fabrique, donc de la même
+  // fonction littérale : leur clé était identique au caractère près, et
+  // three.js ne compilait le shader QU'UNE FOIS pour les quatre. Le premier
+  // rendu imposait ses constantes (couleurs, hauteur de référence, dégradé) aux
+  // trois autres. Concrètement, l'herbe dessinait avec le shader du BLÉ : sa
+  // hauteur était normalisée sur une touffe de 1,10 m alors qu'elle culmine à
+  // 0,45 m, donc vH ne dépassait jamais 0,41 et les brins restaient collés à la
+  // base sombre du dégradé du blé - des poils bruns sur un sol vert, insensibles
+  // à toute retouche de la palette de l'herbe.
+  mat.customProgramCacheKey = () =>
+    `blade|${bot}|${top}|${tuftH.toFixed(4)}|${sway}|${gradOff}|${gradSpan}|${dry}|${noiseLo}|${upBias}`;
+  mat.onBeforeCompile = (shader) => {
+  shader.uniforms.uTime = uTimeU;
+  shader.uniforms.uPush = uPushU;
+  shader.uniforms.uPushRF = uPushRFU;
+  shader.uniforms.uPushArea = uPushAreaU;
+  shader.uniforms.uLodC = uLodCU;
+  shader.uniforms.uWind = uWindU;
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vH;\nvarying float vRnd;\nvarying float vDry;')
+    .replace('#include <common>', /* glsl */ `#include <common>
+      uniform float uTime;
+      // Véhicules qui écrasent l'herbe. uPush : xy = bout A, zw = bout B de la
+      // capsule, en monde. uPushRF : x = rayon, y = force (rayon 0 =
+      // emplacement inutilisé). Tableaux de taille FIXE : GLSL ES 1.00 exige
+      // une borne de boucle constante.
+      uniform vec4 uPush[${GRASS_PUSHERS}];
+      uniform vec2 uPushRF[${GRASS_PUSHERS}];
+      // Cercle contenant TOUTES les empreintes actives. Sans ce test, chaque
+      // sommet d'herbe parcourrait les 24 emplacements, y compris à 40 m de
+      // toute roue. Avec, des tuiles entières sautent la boucle d'un bloc.
+      uniform vec3 uPushArea;
+      uniform vec2 uLodC;
+      uniform vec3 uWind;
+      varying float vH; varying float vRnd; varying float vDry; varying float vNoise;
+      // Copie EXACTE de grassFrac() du CPU. Les deux doivent donner le même
+      // nombre : le CPU s'en sert pour tronquer count, le shader pour décider
+      // quelle touffe est sortie de terre. Un écart et l'un afficherait ce que
+      // l'autre croit caché.
+      float gFrac(float d) {
+        float t = clamp((d - ${GRASS_FLOOD}.0) / ${(GRASS_HORIZON - GRASS_FLOOD).toFixed(1)}, 0.0, 1.0);
+        return 1.0 - ${(1 - GRASS_THIN).toFixed(3)} * t * t * (3.0 - 2.0 * t);
+      }
+      float hash21(vec2 p) { return fract(sin(dot(mod(p, 256.0), vec2(41.3, 289.1))) * 7919.0); }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+                   mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+      }`)
     .replace('#include <begin_vertex>', /* glsl */ `#include <begin_vertex>
-      vH = clamp(position.y / ${GRASS_H.toFixed(3)}, 0.0, 1.0);
+      vH = clamp(position.y / ${tuftH.toFixed(4)}, 0.0, 1.0);
       vec3 iPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
       vRnd = fract(sin(iPos.x * 12.9898 + iPos.z * 78.233) * 43758.5453);
+      // BRUIT SPATIAL à grande échelle (le « Colour Noise » de la référence).
+      // C'est LE point : une variation tirée par brin individualise chaque lame
+      // et la masse se lit en poils. Un bruit continu en espace monde fait au
+      // contraire partager la teinte aux touffes voisines -> plaques douces.
+      // Les cellules sont repliées (mod 256) : sans ça, fract(sin(...)) perd
+      // toute précision passé quelques milliers de mètres.
+      vNoise = vnoise(iPos.xz * 0.075);
       // Sécheresse par plaques (grande échelle) : des zones plus dorées
-      vDry = fract(sin(dot(floor(iPos.xz * 0.035), vec2(41.3, 289.1))) * 7919.0);
-      // Rafales cohérentes qui balaient le champ en diagonale + frisson de pointe
-      float wind = uTime * 1.4;
-      float wave = sin(iPos.x * 0.13 + iPos.z * 0.10 + wind + vRnd * 6.283)
-                 + 0.5 * sin(iPos.x * 0.05 - iPos.z * 0.08 + wind * 0.6);
-      float flutter = sin(uTime * 7.0 + vRnd * 30.0) * 0.25;
-      float bend = (wave * 0.20 + flutter * 0.06) * vH * vH;    // la base reste plantée
-      transformed.x += bend;
-      transformed.z += 0.6 * bend;
-      transformed.y -= abs(bend) * 0.4;`);
+      vDry = fract(sin(dot(mod(floor(iPos.xz * 0.035), 256.0), vec2(41.3, 289.1))) * 7919.0);
+      // VAGUES DE VENT. La phase se mesure LE LONG du vent - dot(position,
+      // direction) - donc les crêtes sont perpendiculaires au vent et défilent
+      // dans son axe, comme sur un vrai champ. L'ancienne formule ajoutait
+      // vRnd * 6.283 DANS le sinus : chaque touffe recevait une phase tirée au
+      // hasard, ses voisines ne partageaient donc rien et aucune vague ne
+      // pouvait se former - le champ frissonnait uniformément, sans houle. Le
+      // hasard par brin ne survit que dans le frisson de pointe, où il a sa
+      // place.
+      float wsp = uWind.z;                        // 0,30 faible .. 0,95 fort
+      float wclk = uTime * (0.45 + wsp * 1.55);   // le vent fort presse le train
+      float wp = dot(iPos.xz, uWind.xy);          // abscisse le long du vent
+      // RAFALE : enveloppe très longue (140 m) qui court dans l'axe du vent.
+      // C'est elle qu'on voit passer sur un champ, cette bande qui file et
+      // couche l'herbe devant elle. Mise au carré : des bandes creusées, pas
+      // une ondulation molle et continue.
+      float gust = 0.5 + 0.5 * sin(wp * 0.045 - wclk * 0.45);
+      gust *= gust;
+      // Train de houle : deux longueurs d'onde (18 m et 48 m) qui glissent
+      float wave = sin(wp * 0.35 - wclk * 1.6)
+                 + 0.55 * sin(wp * 0.13 - wclk * 1.05 + 1.7);
+      float amp = (0.30 + 1.05 * gust) * (0.45 + wsp);
+      float flutter = sin(uTime * 7.0 + vRnd * 30.0) * 0.22 * (0.4 + wsp);
+      // Flexion proportionnée à la taille : 20 cm de débattement sur une touffe
+      // de 22 cm la couchait à plat à chaque rafale. Une pelouse frémit, elle
+      // n'ondule pas — c'est le blé qui garde la grande houle. Le terme constant
+      // est le couchage PERMANENT sous vent soutenu : l'herbe ne revient pas à
+      // la verticale entre deux vagues, elle reste penchée sous le vent.
+      float bend = ((0.55 + wave * 0.75) * amp + flutter) * ${sway.toFixed(3)} * vH * vH;
+      transformed.xz += uWind.xy * bend;
+      transformed.y -= abs(bend) * 0.4;
+      // FONDU DE DISTANCE. La touffe s'ENFONCE dans le sol ; elle ne rapetisse
+      // pas. Un facteur d'échelle sur la position amincissait aussi les lames,
+      // et une touffe amincie laisse voir le sol ENTRE ses brins : la bande de
+      // fondu se lisait comme du blé « transparent », bordée d'une limite nette
+      // là où la géométrie finissait de se dissoudre. En descendant la touffe,
+      // les lames gardent leur largeur et leur opacité, et c'est la HAUTEUR
+      // visible qui décroît - le champ se fait tondre progressivement, ce qui ne
+      // dessine aucune frontière. Le sol, opaque, masque la part enterrée.
+      // vH est calculé sur position.y d'origine : le dégradé reste accroché au
+      // brin, donc ce qui dépasse est bien la POINTE, la partie claire.
+      float dCam = distance(iPos.xz, cameraPosition.xz);
+      float sink = smoothstep(${(GRASS_VIEW - GRASS_FADE).toFixed(1)}, ${GRASS_VIEW.toFixed(1)}, dCam);
+
+      // CROISSANCE. Le LOD de densité tronque le nombre d'instances dessinées
+      // par tuile : sans rien de plus, une touffe qui entre dans le compte
+      // APPARAÎT, à taille pleine, d'une frame à l'autre - le popping. Chaque
+      // touffe porte donc son rang dans instanceColor.r, et sort de terre quand
+      // la densité de sa tuile franchit ce rang. Même mécanique que le fondu de
+      // distance : elle monte du sol, elle ne grossit pas.
+      // La densité est RECALCULÉE ici comme le CPU la calcule (centre de tuile
+      // en instanceColor.gb, moyenne du bord le plus proche et du centre), donc
+      // les deux sont d'accord au chiffre près : aucune instance n'est dessinée
+      // pour rien, et aucune ne manque.
+      vec2 tRel = instanceColor.gb - uLodC;
+      vec2 tEdge = max(abs(tRel) - vec2(${(GRASS_TILE / 2).toFixed(1)}), vec2(0.0));
+      float dens = 0.5 * (gFrac(length(tEdge)) + gFrac(length(tRel)));
+      // La fenêtre de croissance se REFERME quand la densité approche de 1.
+      // Sinon les rangs supérieurs à 1 - GROW_W ne poussaient JAMAIS : en zone
+      // inondée la densité vaut exactement 1, donc le rang 0,95 restait bloqué à
+      // mi-hauteur, à demeure. Soit 10 % des touffes du disque plein en
+      // permanence rabougries, et rien ne pouvait les redresser. Le resserrement
+      // ne concerne que les tout derniers rangs, ceux qui n'apparaissent qu'à
+      // densité quasi pleine - là où la courbe évolue de toute façon très
+      // lentement, donc la croissance reste étalée sur plusieurs mètres.
+      float gw = min(${GROW_W.toFixed(3)}, max(1.0 - dens, 0.002));
+      float grow = clamp((dens - instanceColor.r) / gw, 0.0, 1.0);
+      float bury = max(sink, 1.0 - grow);
+
+      // ÉCRASEMENT par les véhicules. Les lames se couchent en s'écartant du
+      // point de passage, et se relèvent dès qu'il s'éloigne. Le déplacement se
+      // calcule en MONDE puis se ramène dans le repère de la touffe : celle-ci
+      // porte une rotation Y propre, un décalage appliqué tel quel partirait
+      // dans une direction différente pour chaque touffe.
+      if (uPushArea.z > 0.0 && distance(iPos.xz, uPushArea.xy) < uPushArea.z) {
+      vec3 bX = normalize(instanceMatrix[0].xyz);
+      vec3 bZ = normalize(instanceMatrix[2].xyz);
+      for (int pi = 0; pi < ${GRASS_PUSHERS}; pi++) {
+        float pr = uPushRF[pi].x;
+        if (pr <= 0.0) continue;
+        // Distance au SEGMENT AB, pas à un point : l'empreinte est une capsule.
+        vec2 pa = iPos.xz - uPush[pi].xy;
+        vec2 ab = uPush[pi].zw - uPush[pi].xy;
+        float ah = clamp(dot(pa, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0);
+        vec2 away = pa - ab * ah;
+        float pd = length(away);
+        if (pd >= pr) continue;
+        // Profil ADOUCI : plein écrasement au cœur, extinction progressive au
+        // bord. La rampe linéaire d'avant marquait un cercle net dans l'herbe.
+        float k = uPushRF[pi].y * (1.0 - smoothstep(0.30, 1.0, pd / pr));
+        vec2 dirW = pd > 0.001 ? away / pd : vec2(1.0, 0.0);
+        vec2 dirO = vec2(dot(dirW, bX.xz), dot(dirW, bZ.xz));
+        transformed.xz += dirO * k * 0.42 * vH;   // couchées vers l'extérieur
+        transformed.y *= 1.0 - 0.78 * k;          // et aplaties
+      }
+      }
+
+      // ENFOUISSEMENT EN DERNIER, après l'écrasement. L'ordre inverse était un
+      // piège : l'écrasement MULTIPLIE transformed.y, or une touffe enfouie a un
+      // y NÉGATIF - la multiplier par 0,14 la ramenait vers zéro, c'est-à-dire
+      // qu'elle SORTAIT DE TERRE en passant sous une roue. Un renfort roulant à
+      // 40 m du joueur, en pleine zone de croissance, faisait ainsi jaillir
+      // l'herbe devant lui au lieu de la coucher.
+      transformed.y -= bury * ${tuftH.toFixed(4)};`);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying float vRnd;\nvarying float vDry;')
+    .replace('#include <common>', '#include <common>\nvarying float vH;\nvarying float vRnd;\nvarying float vDry;\nvarying float vNoise;')
     .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
-      // Prairie multi-teintes : chaque brin tire vers le vert vif, l'olive ou
-      // la paille dorée - la masse chatoie au lieu d'être un aplat vert.
-      vec3 root  = vec3(0.15, 0.29, 0.08);
-      vec3 lush  = vec3(0.50, 0.73, 0.24);
-      vec3 olive = vec3(0.67, 0.71, 0.24);
-      vec3 straw = vec3(0.85, 0.68, 0.28);
-      float tSel = fract(vRnd * 2.7 + vDry * 1.3);
-      vec3 tip = tSel < 0.42 ? lush : (tSel < 0.72 ? olive : straw);
-      tip = mix(tip, straw, vDry * 0.6);                       // plaques sèches marquées
-      vec3 gcol = mix(root, tip, vH * vH);
-      gcol *= 0.68 + 0.55 * vRnd;                              // fort contraste clair / sombre
-      diffuseColor.rgb *= gcol;`)
+      // Étage couleur calqué sur le panneau « Colour Shading » de la référence :
+      // un DÉGRADÉ vertical (décalage + contraste), puis un BRUIT SPATIAL large
+      // qui module la teinte par plaques. Le second point est le décisif : tirer
+      // la variation par BRIN (vRnd) fait que chaque lame se détache de sa
+      // voisine — la masse se lit alors en poils, puis en fleurs dès qu'elle
+      // s'éclaircit. Un bruit continu en espace monde fait au contraire partager
+      // la teinte aux touffes voisines, et l'ensemble redevient une masse.
+      vec3 bot = ${glslCol(bot)};
+      vec3 top = ${glslCol(top)};
+      float grad = clamp((vH - ${gradOff.toFixed(3)}) / ${gradSpan.toFixed(3)}, 0.0, 1.0);
+      vec3 gcol = mix(bot, top, grad);
+      gcol *= mix(${noiseLo.toFixed(3)}, 1.12, vNoise);         // plaques claires / sombres
+      gcol = mix(gcol, gcol * ${glslCol('#cbb45e')} * 1.9, vDry * ${dry.toFixed(3)}); // zones sèches
+      gcol *= 0.97 + 0.06 * vRnd;                              // grain résiduel, très discret
+      // AFFECTATION, pas multiplication : instanceColor nous sert de canal de
+      // données (rang + centre de tuile), et le préfixe fragment de three.js
+      // définit USE_COLOR dès qu'un instanceColor existe - color_fragment vient
+      // donc de multiplier l'albédo par des coordonnées de tuile. On écrase.
+      // Sans map ni couleurs de sommets, diffuseColor valait 1 : rien d'autre
+      // n'est perdu.
+      diffuseColor.rgb = gcol;`)
+    // Normale redressée vers le ciel — APRÈS le chunk, donc après le
+    // retournement DoubleSide (faceDirection) : sinon une lame sur deux, vue de
+    // dos, se retrouverait éclairée par le DESSOUS et virerait au noir.
+    // Le redressement se fait en fragment et non sur la géométrie pour cette
+    // raison exacte.
+    // ATTENTION : `normal` est ici en espace VUE, pas en espace monde. Un
+    // vec3(0,1,0) écrit tel quel désigne « le haut de l'ÉCRAN » - avec une
+    // caméra plongeante il pointe presque à l'horizontale, donc il ne redresse
+    // rien, et l'éclairage se mettrait à bouger quand la caméra tourne. Le ciel
+    // doit être transporté dans l'espace vue par viewMatrix (fournie d'office
+    // par three.js dans le fragment shader).
+    .replace('#include <normal_fragment_begin>', /* glsl */ `#include <normal_fragment_begin>
+      vec3 skyN = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+      normal = normalize(mix(normal, skyN, ${upBias.toFixed(3)}));`)
     // Le rétroéclairage ne concerne que le haut du brin (les pointes rayonnent)
-    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= vH * vH * (0.5 + 0.8 * vRnd);');
-};
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= vH * vH * (0.25 + 0.35 * vNoise);');
+  };
+  return mat;
+}
+
+const grassMat = makeBladeMat({
+  tuftH: TUFT_H, bot: '#24491a', top: '#8ed94f', sway: 0.075, emissive: [0.10, 0.16, 0.05],
+  upBias: 0.92,   // pelouse éclairée comme le sol : plus de moitié d'écran sombre
+});
+
+// BLÉ : même touffe dense, mais bien plus HAUTE, plus droite et plus fine — un
+// épi ne s'évase pas comme un brin d'herbe. Il pousse dans les mêmes tuiles et
+// partage les mêmes empreintes de roues : rouler dans un champ le couche aussi.
+// Les épis proprement dits restent portés par la couche des chunks ; cette
+// couche-ci fournit la MASSE, qui manquait totalement (des tiges éparses sur un
+// aplat jaune).
+const WHEAT_H = 1.15;
+const wheatTuftGeo = makeTuftGeo(WHEAT_H, 9, 0.15, 0.13, 0.022, 0.32);
+wheatTuftGeo.computeBoundingBox();
+const WHEAT_TUFT_H = wheatTuftGeo.boundingBox.max.y;
+const wheatFieldMat = makeBladeMat({
+  tuftH: WHEAT_TUFT_H, bot: '#4f4a1c', top: '#efdd7c', sway: 0.20,
+  gradOff: 0.12, gradSpan: 0.72,   // base sombre haute : la masse d'épis prend du volume
+  emissive: [0.14, 0.13, 0.04],
+  upBias: 0.75,   // moins que la pelouse : un épi dressé garde un peu de modelé
+});
+
+// AVOINE : jusqu'ici elle partageait touffe ET matériau avec le blé, donc les
+// deux étaient indiscernables — la moitié des terres se lisait comme un seul
+// immense champ de blé. Elle est plus BASSE et tire au vert-jaune.
+// JEUNES POUSSES : ni pelouse, ni blé mûr. Sur la couche herbe elles sortaient
+// vert pelouse et, plantées en rangs, un champ de semis se lisait comme du blé
+// vert ; passées sur la couche avoine elles viraient au jaune et ajoutaient
+// encore du doré à une campagne qui en avait déjà trop. Elles ont donc leur
+// propre teinte, un vert tendre légèrement jaune, sur la géométrie de l'herbe.
+const sproutFieldMat = makeBladeMat({
+  tuftH: TUFT_H, bot: '#33481a', top: '#93c247', sway: 0.09,
+  gradOff: 0.05, gradSpan: 0.52,
+  emissive: [0.10, 0.15, 0.04],
+  upBias: 0.92,
+});
+
+const OAT_H = 0.86;
+const oatTuftGeo = makeTuftGeo(OAT_H, 8, 0.17, 0.20, 0.021, 0.42);
+oatTuftGeo.computeBoundingBox();
+const oatFieldMat = makeBladeMat({
+  tuftH: oatTuftGeo.boundingBox.max.y, bot: '#4a5520', top: '#d3dc84', sway: 0.26,
+  gradOff: 0.10, gradSpan: 0.66,
+  emissive: [0.12, 0.14, 0.04],
+  upBias: 0.75,
+});
 
 // Fait avancer l'animation de vent de l'herbe ET des céréales (boucle de jeu)
 export function updateGrass(t) {
   grassMat.userData.uTime.value = t;
-  wheatMat.userData.uTime.value = t;
   lakeMat.userData.uTime.value = t;
 }
 
@@ -2193,19 +2709,23 @@ function buildLakeSurface(l) {
   return mesh;
 }
 
-// Herbe d'un chunk : mesh instancié autonome, seedé sur (cx,cz) → l'herbe
-// repousse identique quand on revient sur une zone dépop.
-function buildGrassChunk(cx, cz) {
+// Herbe d'une TUILE de 20 m : mesh instancié autonome, seedé sur (tx,tz) →
+// l'herbe repousse identique quand on revient sur une zone déchargée.
+function buildGrassTile(tx, tz) {
   if (!showGrass) return null; // herbe désactivée dans les paramètres
-  const originX = cx * CHUNK_SIZE;
-  const originZ = cz * CHUNK_SIZE;
-  const rng = mulberry32((cx * 73856093) ^ (cz * 19349663) ^ 0x9e3779b9);
+  const originX = tx * GRASS_TILE;
+  const originZ = tz * GRASS_TILE;
+  const rng = mulberry32((tx * 73856093) ^ (tz * 19349663) ^ 0x9e3779b9);
   const im = new THREE.InstancedMesh(bladeGeo, grassMat, GRASS_MAX);
   const dummy = new THREE.Object3D();
+  const mats = [];   // matrices brutes (16 floats), mélangées avant écriture
+  const wmats = [];  // couche blé
+  const omats = [];  // couche avoine
+  const smats = [];  // couche jeunes pousses
   let gi = 0;
-  const n = Math.floor(CHUNK_SIZE / GRASS_STEP);
-  const x0 = originX - CHUNK_SIZE / 2;
-  const z0 = originZ - CHUNK_SIZE / 2;
+  const n = Math.floor(GRASS_TILE / GRASS_STEP);
+  const x0 = originX - GRASS_TILE / 2;
+  const z0 = originZ - GRASS_TILE / 2;
   for (let ix = 0; ix < n && gi < GRASS_MAX; ix++) {
     for (let iz = 0; iz < n && gi < GRASS_MAX; iz++) {
       const wx = x0 + (ix + rng()) * GRASS_STEP;
@@ -2222,39 +2742,194 @@ function buildGrassChunk(cx, cz) {
       // raréfier sur tout le plateau effaçait la frontière herbe/chaussée et
       // les rues se noyaient dans une zone pâle sans arête lisible.
       if (scorchAt && scorchAt(wx, wz) > 0.5) continue;    // l'herbe brûlée ne repousse pas
-      const density = forestDensity(wx, wz);
-      if (density > 0.55) continue;                        // pas sous la futaie dense
-      if (density > 0.2 && rng() < (density - 0.2) * 2.2) continue; // se raréfie en lisière
       const m = mountainness(wx, wz);
       const farm = farmness(wx, wz, m);
-      // Cultures : seules les prairies de fauche gardent un tapis d'herbe
-      if (farm > 0.35 && fieldPatch(wx, wz) !== 2) continue;
-      const h = heightAt(wx, wz);
-      if (h > 54 || h < -1) continue;                      // pas d'herbe en altitude
-      if (Math.abs(heightAt(wx + 0.9, wz) - h) > 0.85) continue; // ni sur les talus/parois
-      dummy.position.set(wx, h - 0.03, wz);
-      dummy.rotation.set(0, rng() * Math.PI, 0);
-      const s = 0.8 + rng() * 1.0;
-      dummy.scale.set(s, s * (0.6 + rng() * 1.1), s); // forte variation de hauteur
+      // Densité forestière ANNULÉE sur les parcelles cultivées. Une parcelle est
+      // DÉFRICHÉE : la pose des props y écrase déjà la probabilité d'arbre
+      // (pTree = 0.015 au-delà de farm 0.4), mais la végétation basse, elle,
+      // continuait de se raréfier sur la carte forestière. Là où un massif
+      // recouvrait un champ, on obtenait donc de grands trous lobés en plein blé
+      // - une clairière sans le moindre arbre pour la justifier.
+      const density = forestDensity(wx, wz) * (1 - smoothstep(0.1, 0.45, farm));
+      if (density > 0.55) continue;                        // pas sous la futaie dense
+      if (density > 0.2 && rng() < (density - 0.2) * 2.2) continue; // se raréfie en lisière
+      // Chaque parcelle doit se LIRE, comme son sol la distingue déjà. Les
+      // céréales ont leur propre couche ; les trois variantes d'herbe passent
+      // par un simple facteur de taille sur la MÊME couche, donc sans un appel
+      // de dessin de plus.
+      //
+      // SEMIS EN RANGS, repris des modèles d'origine — mais RECALIBRÉS. Les
+      // règles d'origine (période 4,2 m, entre-rang entièrement vidé) valaient
+      // pour un blé épars, une tige au mètre, où le rang restait une texture.
+      // Appliquées à 104 touffes/m² elles creusaient des corridors nus de 2 m :
+      // du velours côtelé, pas un champ. Ici les rangs sont quatre fois plus
+      // serrés et l'entre-rang est ÉCLAIRCI, jamais vidé.
+      //
+      // Le seuil de 0.10 suit le SOL, qui vire au champ bien avant 0.35. Mesuré
+      // sur 185 798 touffes, farmness est de fait BINAIRE : aucune valeur entre
+      // 0.1 et 0.9, inutile d'y mettre une frange progressive.
+      let crop = 0;   // 0 = herbe, 1 = blé, 2 = avoine
+      let hMul = 1;   // 1 = pelouse hors culture
+      let px = wx, pz = wz;
+      if (farm > 0.10) {
+        const patch = fieldPatch(wx, wz);
+        if (patch === 3) continue;             // labour : terre nue
+        if (patch === 0 || patch === 4) {      // céréales sur pied
+          const a = patch * 0.9 + 0.35;        // chaque culture a son orientation
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const row = Math.sin((wx * ca + wz * sa) * 6.0);            // rangs de ~1 m
+          if (row < -0.15 && rng() < 0.5) continue;                   // entre-rang éclairci
+          if (rng() < 0.06) continue;                                 // trous dans les rangs
+          const jr = (rng() - 0.5) * 0.9;                             // glissement le long du rang
+          px = wx - sa * jr; pz = wz + ca * jr;
+          // Le glissement peut faire franchir une limite de parcelle : on
+          // reverifie a la position FINALE, sinon du ble se retrouve sur du
+          // labour. Le test de rang, lui, est invariant par ce glissement
+          // (il se fait LE LONG du rang), pas besoin de le rejouer.
+          if (fieldPatch(px, pz) !== patch) continue;
+          crop = patch === 0 ? 1 : 2;
+        } else if (patch === 1) {              // jeunes semis : rangs plus serrés
+          const ca = Math.cos(1.25), sa = Math.sin(1.25);
+          const row = Math.sin((wx * ca + wz * sa) * 6.4);
+          if (row < -0.15 && rng() < 0.30) continue;   // rangs à peine creusés :
+          if (rng() < 0.03) continue;                  // un semis est un tapis
+          const jr = (rng() - 0.5) * 0.9;
+          px = wx - sa * jr; pz = wz + ca * jr;
+          if (fieldPatch(px, pz) !== patch) continue;
+          // Jeunes pousses : c'est une CULTURE, pas de l'herbe. Sur la couche
+          // herbe elles sortaient vert pelouse, et comme elles sont plantées en
+          // rangs, un champ de semis se lisait comme du blé vert. La couche
+          // avoine, jaune-vert, leur convient : il suffit de les rapetisser.
+          crop = 3;                            // couche « jeunes pousses »
+          hMul = 0.78;                         // les plus BASSES de toutes, mais
+                                               // denses et d'un vert distinct :
+                                               // à 0,24 m et en jaune elles
+                                               // laissaient un trou dans le blé
+        } else {
+          hMul = 1.50;                         // prairie de fauche : herbe HAUTE, sans rangs
+        }
+      }
+      const h = heightAt(px, pz);
+      // Plancher calé sur le PLAN D'EAU, pas sur -1 m. La plaine ondule entre
+      // -4,6 m et +11 m pour une médiane de +0,3 m : couper à -1 m privait de
+      // végétation 24 % du terrain - tous les creux naturels - et découpait de
+      // grandes zones nues aux contours lobés, qui suivaient les courbes de
+      // niveau et traversaient les parcelles sans rien respecter. L'eau, elle,
+      // est déjà tenue par lakeBlocks() plus haut.
+      if (h > 54 || h < WATER_LEVEL + 0.4) continue;       // pas d'herbe en altitude ni dans l'eau
+      if (Math.abs(heightAt(px + 0.9, pz) - h) > 0.85) continue; // ni sur les talus/parois
+      dummy.position.set(px, h - 0.03, pz);
+      dummy.rotation.set(0, rng() * Math.PI * 2, 0);
+      // Hauteur régulière : la dispersion d'origine (facteur 6) donnait des
+      // brins épars de tailles hétéroclites, pas un tapis.
+      // La hauteur porte la différence, pas la largeur : une touffe grossie
+      // uniformément deviendrait un buisson au lieu d'une herbe haute.
+      const s = 0.92 + rng() * 0.22;
+      const sxz = s * (1 + (hMul - 1) * 0.30);
+      dummy.scale.set(sxz, s * (0.92 + rng() * 0.20) * hMul, sxz);
       dummy.updateMatrix();
-      im.setMatrixAt(gi++, dummy.matrix);
+      if (crop && !showWheat) continue;      // réglage « blé » désactivé
+      [mats, wmats, omats, smats][crop].push(dummy.matrix.elements.slice());
+      gi++;
     }
   }
-  if (gi === 0) { im.dispose(); return null; }
-  im.count = gi;
-  im.castShadow = false;
-  im.receiveShadow = false;
-  im.frustumCulled = true;
-  return im;
+  im.dispose();   // l'enveloppe provisoire ne sert plus : une par couche ci-dessous
+  if (gi === 0) return [null, null];
+
+  // Ordre MÉLANGÉ, indispensable au LOD : celui-ci ne fait que tronquer `count`.
+  // Sans mélange il amputerait une bande rectangulaire de la tuile, puisque les
+  // touffes sont posées en balayant une grille. Mélangées, tronquer éclaircit
+  // uniformément toute la tuile.
+  const layer = (list, geo, mat) => {
+    if (!list.length) return null;
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = (rng() * (i + 1)) | 0;
+      const tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+    }
+    const m = new THREE.InstancedMesh(geo, mat, list.length);
+    const arr = m.instanceMatrix.array;
+    // instanceColor sert ici de CANAL DE DONNÉES, pas de couleur : le chunk
+    // color_fragment de three.js ne multiplie vColor que sous USE_COLOR
+    // (couleurs de sommets), jamais sous USE_INSTANCING_COLOR - le rendu est
+    // donc rigoureusement inchangé. On y range :
+    //   r = rang de l'instance, (i + 0.5) / n. Le LOD tronque `count`, donc une
+    //       instance est dessinée exactement quand ce rang passe sous la densité
+    //       de la tuile : c'est le seuil auquel elle doit sortir de terre.
+    //   gb = centre de la tuile, pour que le shader retrouve cette densité sans
+    //       qu'on ait à lui envoyer un uniforme par tuile (les matériaux sont
+    //       partagés entre toutes les tuiles, un uniforme serait écrasé).
+    const col = new Float32Array(list.length * 3);
+    for (let i = 0; i < list.length; i++) {
+      arr.set(list[i], i * 16);
+      col[i * 3] = (i + 0.5) / list.length;
+      col[i * 3 + 1] = originX;
+      col[i * 3 + 2] = originZ;
+    }
+    m.instanceColor = new THREE.InstancedBufferAttribute(col, 3);
+    m.instanceMatrix.needsUpdate = true;
+    m.userData.full = list.length;
+    m.count = list.length;
+    m.castShadow = false;
+    m.receiveShadow = false;
+    m.frustumCulled = true;
+    return m;
+  };
+  return [layer(mats, bladeGeo, grassMat),
+          layer(wmats, wheatTuftGeo, wheatFieldMat),
+          layer(omats, oatTuftGeo, oatFieldMat),
+          layer(smats, bladeGeo, sproutFieldMat)];
 }
-const GRASS_STEP = 0.37;
-const GRASS_MAX = 47000; // couvre un chunk entièrement herbeux sans rognage
+// L'herbe n'est PLUS découpée comme le relief. Un chunk fait 80 m : à la
+// densité qu'exige « on ne voit plus le sol », un seul chunk plein pèserait des
+// millions de sommets alors que sa moitié lointaine est invisible. Des tuiles
+// de 20 m permettent de ne garder qu'un disque serré autour du joueur, dense.
+const GRASS_TILE = 20;
+const GRASS_STEP = 0.34;  // écartement des touffes -> ~104 lames au m² (inondation)
+const GRASS_MAX = 3600;   // une tuile pleine : (20 / 0.34)² = 3460
+// Densité selon la distance, plutôt qu'un fondu qui escamote l'herbe. Toutes
+// les tuiles sont construites à densité d'INONDATION ; les lointaines n'en
+// affichent qu'une fraction, en tronquant `count` sur des instances mélangées.
+// L'herbe garde donc sa forme partout, il y en a simplement moins au loin.
+const GRASS_FLOOD = 12;   // rayon d'inondation : on ne voit plus le sol du tout
+const GRASS_VIEW = 128;   // portée totale de l'herbe, en mètres
+// Distance à laquelle la densité atteint son plancher. C'EST ELLE qui pilote le
+// coût, pas la portée. Étirer la courbe de densité jusqu'à la portée diluerait
+// la densité PARTOUT : mesuré, doubler la portée de cette façon triplait le
+// nombre de touffes affichées (46 k -> 163 k). En laissant l'horizon là où il
+// était, le terrain gagné est parcouru à la densité de bord et le doublement ne
+// coûte que +29 % (46 k -> 59 k). Le vrai prix de la portée est ailleurs : les
+// tuiles chargées, elles, suivent le CARRÉ du rayon (32 -> 129).
+const GRASS_HORIZON = 64;
+// Densité de bord quasi NULLE. À 0.20 il restait un cinquième des touffes au
+// bord, escamotées d'un coup sur les 3 m de fondu : cette marche dessinait un
+// ANNEAU net autour du joueur, entre l'herbe en volume et la texture du sol.
+const GRASS_THIN = 0.04;
+// Profondeur du fondu, en mètres avant la portée maximale. Une bande ÉTROITE
+// était le mauvais réflexe : à 56 m et sous un angle rasant, 8 m de profondeur
+// ne couvrent que quelques pixels de haut, donc le dégradé se lit comme un TRAIT
+// net - la limite qu'on voyait dans le champ. La bande large ne pose plus le
+// problème d'avant (des touffes à demi-hauteur lues comme transparentes) parce
+// que le fondu ne rapetisse plus les touffes : il les enfonce (voir le shader).
+// Élargi avec la portée : l'enfouissement court sur les 45 derniers mètres.
+const GRASS_FADE = 45;
+// Courbe en S, et surtout DÉRIVÉE NULLE au bord du disque inondé. L'exposant
+// 0.58 d'avant économisait des touffes (35 % du disque plein contre 41 %), mais
+// un exposant < 1 a une dérivée INFINIE en t = 0 : la densité perdait 10 points
+// dans le premier mètre après le rayon d'inondation, soit une pente de 52 points
+// par mètre contre 3 ici. L'œil ne lisait pas un dégradé mais une marche, et
+// cette marche dessinait un ANNEAU net autour du joueur. Le rayon d'inondation
+// est descendu de 16 à 12 m pour rendre au budget la moitié de ce que la courbe
+// douce lui coûte.
+const grassFrac = (d) => {
+  const t = Math.min(1, Math.max(0, (d - GRASS_FLOOD) / (GRASS_HORIZON - GRASS_FLOOD)));
+  return 1 - (1 - GRASS_THIN) * t * t * (3 - 2 * t);
+};
 const scorchCol = new THREE.Color(); // tampon du fondu vers la cendre
 const TRUNKY_GEOS = new Set([trunkGeo, stumpGeo, logGeo]); // carbonisés en « bois », pas en « feuillage »
 // Ce qui DISPARAÎT en brûlant (ne noircit pas) : le feuillage des arbres (les
 // troncs restent, calcinés → forêt de piquets noirs), les buissons, et les
 // cultures rases (blé, jeunes pousses). Il ne reste que le sol cendré + les fûts.
-const VANISH_GEOS = new Set([pineGeo, blobGeo, bushGeo, wheatGeo, sproutGeo]);
+const VANISH_GEOS = new Set([pineGeo, blobGeo, bushGeo, sproutGeo]);
 const ZERO_MAT = new THREE.Matrix4().set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
 const cWhite = new THREE.Color('#ffffff');
@@ -2336,7 +3011,7 @@ function buildChunk(cx, cz) {
 
   // --- Végétation et props, pilotés par le biome local ---
   const trunks = [], pines = [], blobs = [], bushes = [], rocks = [], bales = [];
-  const wheats = [], sprouts = [], stumps = [], logs = [];
+  const sprouts = [], stumps = [], logs = [];
   const dummy = new THREE.Object3D();
 
   for (let i = 0; i < 300; i++) {
@@ -2346,11 +3021,13 @@ function buildChunk(cx, cz) {
     if (d < TRAIL_HALF + 2.4) continue; // les arbres frôlent le bord de piste, pas la piste
     if (villageQuery(wx, wz).zone !== 0) continue; // l'emprise du village reste dégagée
     if (lakeBlocks(wx, wz)) continue;              // pas d'arbre les pieds dans l'eau
+    if (tentBlocks(wx, wz)) continue;              // ni sur l'aire du poste médical
     const m = mountainness(wx, wz);
     const farm = farmness(wx, wz, m);
     const density = forestDensity(wx, wz);
     const h = heightAt(wx, wz);
-    if (h < -1) continue;
+    if (h < WATER_LEVEL + 0.4) continue;  // même plancher que l'herbe : un creux
+                                          // à -2 m est un pré, pas un étang
     const treeline = treelineAt(wx, wz);
     const n = normalAt(wx, wz);
 
@@ -2398,9 +3075,10 @@ function buildChunk(cx, cz) {
       continue;
     }
 
-    // Sous-bois et rochers épars
+    // Sous-bois et rochers épars. Pas de caillou dans une parcelle CULTIVÉE :
+    // un champ est épierré, et sur un labour la pierre saute aux yeux.
     const r = rng();
-    if (r < 0.05 + m * 0.12) {
+    if (r < 0.05 + m * 0.12 && farm <= 0.35) {
       const s = 0.4 + rng() * 0.9;
       dummy.position.set(wx, h + 0.15 * s, wz);
       dummy.rotation.set(0, rng() * Math.PI * 2, 0);
@@ -2461,6 +3139,7 @@ function buildChunk(cx, cz) {
         if (roadDist(wx, wz) < TRAIL_HALF + 2) continue;
         if (villageQuery(wx, wz).zone !== 0) continue; // pas de cultures ni haies au bourg
         if (lakeBlocks(wx, wz)) continue;              // ni dans le lac
+        if (tentBlocks(wx, wz)) continue;              // ni sur l'aire du poste médical
         // Limite de parcelle → haie (buissons serrés, arbre de haie parfois)
         if ((qW >= 0 && qW !== q) || (qS >= 0 && qS !== q)) {
           if (rng() < 0.55) {
@@ -2486,22 +3165,12 @@ function buildChunk(cx, cz) {
           continue;
         }
         // Intérieur de parcelle : cultures plantées sur la crête des rangs
-        if (q === 0 || q === 4) { // céréales sur pied (blé, avoine)
-          const a = q * 0.9 + 0.35;
-          const ca = Math.cos(a), sa = Math.sin(a);
-          // Rangs serrés et larges : un vrai champ plein, pas des épis épars
-          if (Math.sin((wx * ca + wz * sa) * 1.5) < -0.25) continue;
-          if (rng() < 0.08) continue; // rares trous dans les rangs
-          const jr = (rng() - 0.5) * 0.9; // glissement le long du rang
-          const px = wx - sa * jr, pz = wz + ca * jr;
-          dummy.position.set(px, heightAt(px, pz) - 0.03, pz);
-          dummy.rotation.set(0, rng() * Math.PI * 2, 0);
-          const s = 0.95 + rng() * 0.45;
-          dummy.scale.set(s, s * (0.95 + rng() * 0.35), s);
-          dummy.updateMatrix();
-          const pal = q === 0 ? STRAW_COLORS : OAT_COLORS;
-          wheats.push({ m: dummy.matrix.clone(), c: pal[Math.floor(rng() * pal.length)] });
-        } else if (q === 1) { // jeunes pousses : rangs serrés = tapis tendre
+        // Céréales sur pied (blé, avoine) : plus rien ici. Elles sont désormais
+        // produites par la couche « blé » des TUILES d'herbe, en touffes denses
+        // — les anciennes tiges à épis, éparses sur un aplat jaune, ne tenaient
+        // pas la comparaison et se superposaient mal aux nouvelles.
+        if (q === 0 || q === 4) continue;
+        if (q === 1) { // jeunes pousses : rangs serrés = tapis tendre
           const ca = Math.cos(1.25), sa = Math.sin(1.25);
           if (Math.sin((wx * ca + wz * sa) * 1.6) < -0.35) continue;
           if (rng() < 0.06) continue;
@@ -2547,6 +3216,7 @@ function buildChunk(cx, cz) {
     if (rng() < 0.55) { // caillou en bord (parfois sur le bord même) de piste
       const wx = rx + side * (TRAIL_HALF - 0.6 + rng() * 3.2);
       if (villageQuery(wx, wz).zone === 1) continue; // pas sur le bitume de la jonction
+      if (farmness(wx, wz) > 0.35) continue;         // ni dans une parcelle cultivée
       const s = 0.07 + rng() * 0.17;
       dummy.position.set(wx, heightAt(wx, wz) + s * 0.25, wz);
       dummy.rotation.set(rng() * Math.PI, rng() * Math.PI, 0);
@@ -2577,7 +3247,7 @@ function buildChunk(cx, cz) {
     const farm = farmness(wx, wz);
     if (farm > 0.35 && rng() < farm * 1.2) continue;
     const h = heightAt(wx, wz);
-    if (h > 50 || h < -1) continue;
+    if (h > 50 || h < WATER_LEVEL + 0.4) continue;
     if (normalAt(wx, wz).y < 0.85) continue;
     const r = rng();
     if (r < 0.62) { // touffe d'herbe / petit buisson rond
@@ -2587,7 +3257,7 @@ function buildChunk(cx, cz) {
       dummy.scale.set(s, s * (0.7 + rng() * 0.6), s);
       dummy.updateMatrix();
       bushes.push({ m: dummy.matrix.clone(), c: BUSH_COLORS[Math.floor(rng() * BUSH_COLORS.length)] });
-    } else if (r >= 0.9) { // petit rocher moussu
+    } else if (r >= 0.9 && farm <= 0.35) { // petit rocher moussu, hors culture
       const s = 0.3 + rng() * 0.6;
       dummy.position.set(wx, h + 0.1 * s, wz);
       dummy.rotation.set(0, rng() * Math.PI * 2, 0);
@@ -2694,7 +3364,7 @@ function buildChunk(cx, cz) {
   const burned = (it) => scorchAt(it.m.elements[12], it.m.elements[14]) > 0.5;
   const cut = (arr) => (scorchAt ? arr.filter((it) => !burned(it)) : arr);
   const pinesLive = cut(pines), blobsLive = cut(blobs), bushesLive = cut(bushes);
-  const wheatsLive = cut(wheats), sproutsLive = cut(sprouts);
+  const sproutsLive = cut(sprouts);
 
   const veg = []; // végétation noircissable par le feu (les rochers, non)
   addInstances(group, trunkGeo, trunkMat, trunks, true, veg);
@@ -2703,7 +3373,6 @@ function buildChunk(cx, cz) {
   addInstances(group, bushGeo, leafMat, bushesLive, false, veg);
   addInstances(group, rockGeo, rockMat, rocks, true);
   addInstances(group, baleGeo, baleMat, bales, true, veg);
-  if (showWheat) addInstances(group, wheatGeo, wheatMat, wheatsLive, false, veg);
   addInstances(group, sproutGeo, leafMat, sproutsLive, false, veg);
   addInstances(group, stumpGeo, deadMat, stumps, true, veg);
   addInstances(group, logGeo, deadMat, logs, true, veg);
@@ -2723,14 +3392,13 @@ function buildChunk(cx, cz) {
 
 // Rayon d'herbe autour du joueur (en chunks) - bien plus court que la vue :
 // l'herbe ne vit que dans un disque proche, le frustum culling fait le reste.
-const GRASS_RADIUS = 2;
 
 export class ChunkManager {
   constructor(scene) {
     this.scene = scene;
     this.chunks = new Map();
     this.pending = [];
-    this.grass = new Map();       // key -> InstancedMesh | null (null = zone sans herbe)
+    this.grass = new Map();       // key -> [herbe, blé, avoine, semis], couches possiblement null
     this.grassPending = [];
     this.grassShown = true;
   }
@@ -2741,7 +3409,7 @@ export class ChunkManager {
   setGrassShown(v) {
     if (this.grassShown === v) return;
     this.grassShown = v;
-    for (const m of this.grass.values()) {
+    for (const pair of this.grass.values()) for (const m of pair) {
       if (m) m.visible = v;
     }
   }
@@ -2796,12 +3464,29 @@ export class ChunkManager {
             if (mt) v.im.instanceMatrix.needsUpdate = true;
           }
         }
-        // Herbe : les brins dans le rayon sont écrasés (base de matrice à zéro)
-        const gm = this.grass.get(key);
-        if (gm) {
+      }
+    }
+    this.razeGrass(x, z, r);
+  }
+
+  // Herbe rasée dans un rayon (feu ou tranchée) : matrice d'instance mise à
+  // zéro. Boucle sur les TUILES d'herbe, qui ne suivent plus le découpage du
+  // relief — c'est pour ça que ce code ne vit plus dans la boucle de chunks.
+  razeGrass(x, z, r) {
+    const r2 = r * r;
+    const t0x = Math.round((x - r) / GRASS_TILE), t1x = Math.round((x + r) / GRASS_TILE);
+    const t0z = Math.round((z - r) / GRASS_TILE), t1z = Math.round((z + r) / GRASS_TILE);
+    for (let tx = t0x; tx <= t1x; tx++) {
+      for (let tz = t0z; tz <= t1z; tz++) {
+        const pair = this.grass.get(`${tx},${tz}`);
+        if (!pair) continue;
+        for (const gm of pair) {
+          if (!gm) continue;
           const arr = gm.instanceMatrix.array;
           let gt = false;
-          for (let i = 0; i < gm.count; i++) {
+          // `full`, pas `count` : le LOD réduit count, mais une touffe masquée
+          // par la distance doit rester rasée quand on s'en rapproche.
+          for (let i = 0; i < gm.userData.full; i++) {
             const o = i * 16;
             const dx = arr[o + 12] - x, dz = arr[o + 14] - z;
             if (dx * dx + dz * dz > r2) continue;
@@ -2860,25 +3545,9 @@ export class ChunkManager {
             if (mt) v.im.instanceMatrix.needsUpdate = true;
           }
         }
-        // Herbe rasée (mêmes règles que scorch)
-        const gm = this.grass.get(key);
-        if (gm) {
-          const arr = gm.instanceMatrix.array;
-          let gt = false;
-          for (let i = 0; i < gm.count; i++) {
-            const o = i * 16;
-            const dx = arr[o + 12] - x, dz = arr[o + 14] - z;
-            if (dx * dx + dz * dz > r2) continue;
-            if (arr[o] === 0 && arr[o + 5] === 0) continue;
-            arr[o] = arr[o + 1] = arr[o + 2] = 0;
-            arr[o + 4] = arr[o + 5] = arr[o + 6] = 0;
-            arr[o + 8] = arr[o + 9] = arr[o + 10] = 0;
-            gt = true;
-          }
-          if (gt) gm.instanceMatrix.needsUpdate = true;
-        }
       }
     }
+    this.razeGrass(x, z, r);
   }
 
   // Vide tout le terrain chargé : les chunks et l'herbe se reconstruiront au
@@ -2893,7 +3562,7 @@ export class ChunkManager {
     }
     this.chunks.clear();
     this.pending.length = 0;
-    for (const [, mesh] of this.grass) if (mesh) { this.scene.remove(mesh); mesh.dispose(); }
+    for (const [, pair] of this.grass) for (const m of pair) if (m) { this.scene.remove(m); m.dispose(); }
     this.grass.clear();
     this.grassPending.length = 0;
   }
@@ -2997,31 +3666,43 @@ export class ChunkManager {
     }
     this.pending = this.pending.filter((k) => wanted.has(k));
 
-    // --- Herbe : disque serré autour du joueur, sur les chunks déjà chargés ---
+    // --- Herbe : TUILES de 20 m, disque serré autour du joueur ---
+    // Découplé du relief exprès. À la densité voulue (~40 lames au m²), un
+    // chunk de 80 m coûterait des millions de sommets dont l'essentiel tombe
+    // hors de la portée de l'herbe. Avec des tuiles de 20 m on ne construit
+    // QUE ce qui est réellement visible, et à pleine densité.
+    const tpx = Math.round(x / GRASS_TILE), tpz = Math.round(z / GRASS_TILE);
+    const tr = Math.ceil(GRASS_VIEW / GRASS_TILE);
     const grassWanted = new Set();
-    for (let dx = -GRASS_RADIUS; dx <= GRASS_RADIUS; dx++) {
-      for (let dz = -GRASS_RADIUS; dz <= GRASS_RADIUS; dz++) {
-        if (dx * dx + dz * dz > (GRASS_RADIUS + 0.5) ** 2) continue;
-        const key = `${ccx + dx},${ccz + dz}`;
-        if (this.chunks.has(key) && !this.grass.has(key) && !this.grassPending.includes(key)) {
-          this.grassPending.push(key);
-        }
+    for (let dx = -tr; dx <= tr; dx++) {
+      for (let dz = -tr; dz <= tr; dz++) {
+        const tx = tpx + dx, tz = tpz + dz;
+        // Distance au COIN le plus proche : une tuile n'est utile que si une
+        // partie d'elle tombe dans la portée, pas seulement son centre.
+        const ddx = Math.max(0, Math.abs(tx * GRASS_TILE - x) - GRASS_TILE / 2);
+        const ddz = Math.max(0, Math.abs(tz * GRASS_TILE - z) - GRASS_TILE / 2);
+        if (Math.hypot(ddx, ddz) > GRASS_VIEW) continue;
+        const key = `${tx},${tz}`;
         grassWanted.add(key);
+        if (!this.grass.has(key) && !this.grassPending.includes(key)) this.grassPending.push(key);
       }
     }
     this.grassPending.sort((a, b) => {
       const [ax, az] = a.split(',').map(Number);
       const [bx, bz] = b.split(',').map(Number);
-      return ((ax - ccx) ** 2 + (az - ccz) ** 2) - ((bx - ccx) ** 2 + (bz - ccz) ** 2);
+      return ((ax - tpx) ** 2 + (az - tpz) ** 2) - ((bx - tpx) ** 2 + (bz - tpz) ** 2);
     });
-    let gbudget = budgetStart;
+    // Une tuile est ~16x plus légère qu'un chunk : on peut en poser plusieurs
+    // par frame sans à-coup, ce qui évite que l'herbe « rattrape » le véhicule.
+    let gbudget = budgetStart * 4;
     while (gbudget-- > 0 && this.grassPending.length > 0) {
       const key = this.grassPending.shift();
-      if (this.grass.has(key) || !grassWanted.has(key) || !this.chunks.has(key)) continue;
-      const [cx, cz] = key.split(',').map(Number);
-      const mesh = buildGrassChunk(cx, cz);
-      this.grass.set(key, mesh); // peut être null (zone sans herbe : pas de rebuild)
-      if (mesh) {
+      if (this.grass.has(key) || !grassWanted.has(key)) continue;
+      const [tx, tz] = key.split(',').map(Number);
+      const pair = buildGrassTile(tx, tz);
+      this.grass.set(key, pair); // couches à null possibles : pas de reconstruction
+      for (const mesh of pair) {
+        if (!mesh) continue;
         mesh.visible = this.grassShown;
         this.scene.add(mesh);
         mesh.updateWorldMatrix(false, false); // statique, comme les chunks
@@ -3029,12 +3710,38 @@ export class ChunkManager {
       }
     }
 
-    for (const [key, mesh] of this.grass) {
+    for (const [key, pair] of this.grass) {
       if (!grassWanted.has(key)) {
-        if (mesh) { this.scene.remove(mesh); mesh.dispose(); }
+        for (const m of pair) if (m) { this.scene.remove(m); m.dispose(); }
         this.grass.delete(key);
       }
     }
     this.grassPending = this.grassPending.filter((k) => grassWanted.has(k) && !this.grass.has(k));
+
+    // --- Densité selon la distance. Rien n'est reconstruit ni réalloué : on ne
+    // touche qu'à `count`, et comme les instances sont mélangées, tronquer
+    // éclaircit toute la tuile au lieu d'en amputer un bord. La distance est
+    // prise au point le PLUS PROCHE de la tuile, pas à son centre : sinon la
+    // tuile où se tient le joueur changerait de densité selon l'endroit où il
+    // s'y trouve, et le pourtour de la zone inondée serait carré.
+    // Le shader recalcule cette même densité pour faire pousser les touffes : il
+    // lui faut le point exact d'où on la mesure.
+    uLodCU.value.set(x, z);
+    for (const [key, pair] of this.grass) {
+      if (!pair.some(Boolean)) continue;
+      const [gx, gz] = key.split(',').map(Number);
+      const cdx = gx * GRASS_TILE - x, cdz = gz * GRASS_TILE - z;
+      const ddx = Math.max(0, Math.abs(cdx) - GRASS_TILE / 2);
+      const ddz = Math.max(0, Math.abs(cdz) - GRASS_TILE / 2);
+      // Moyenne du point le plus proche et du centre : le seul point le plus
+      // proche accordait à toute la tuile la densité de son bord le plus
+      // favorable, soit une tuile de 20 m entière traitée comme sa lisière.
+      const frac = 0.5 * (grassFrac(Math.hypot(ddx, ddz)) + grassFrac(Math.hypot(cdx, cdz)));
+      for (const m of pair) {
+        if (!m) continue;
+        const c = Math.max(1, Math.round(m.userData.full * frac));
+        if (m.count !== c) m.count = c;
+      }
+    }
   }
 }
