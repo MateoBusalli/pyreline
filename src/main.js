@@ -600,37 +600,60 @@ const TRACK_SLOTS = GRASS_PUSHERS;   // importé : pas de constante à resynchro
 const TRACK_HALF = 0.95;   // demi-voie
 const ss01 = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
+const JET_R = 2.1;              // rayon plaqué par l'impact de lance
+const JET_LIFE = 9;             // herbe MOUILLÉE : elle reste couchée deux fois
+                                // plus longtemps qu'une herbe simplement roulée
+const DROP_R = 7;               // nappe de largage : large et détrempée
+const DROP_LIFE = 14;
+const jetHead = [null];         // tête du ruban de la lance
+const dropHead = [null];        // tête du ruban de largage
 const grassTracks = [];         // capsules { x, z, x2, z2, r, born }, récentes en tête
 const pushBuf = [];
 
 // Prolonge les deux tronçons de tête jusqu'aux roues, et en ouvre un neuf quand
 // le précédent a fait sa longueur. Les trains avant et arrière suivent quasiment
 // la même trace : une capsule par CÔTÉ, d'un rayon couvrant les deux essieux.
+// Prolonge UN ruban jusqu'au point (px, pz), ou en ouvre un neuf. `holder[s]`
+// porte la tête courante. Partagé par les roues, la lance et le largage : même
+// mécanique, donc même relevé.
+//
+// `jump` est la garde qui manquait : la distance MAXIMALE dont le point peut se
+// déplacer en une frame tout en restant le même tracé. Une roue avance de
+// quelques dizaines de centimètres par frame, mais un point d'impact de lance
+// SAUTE - on balaie, ou des gouttes parties d'une visée précédente atterrissent
+// encore ailleurs. Sans cette garde, le tronçon reliait les deux visées par une
+// capsule et couchait une grande ligne d'herbe qui n'avait jamais été arrosée.
+// Au-delà de `jump`, on ne relie plus : on repart d'un point neuf.
+function layRibbon(holder, s, px, pz, r, now, segLen, life, jump) {
+  const head = holder[s];
+  // `now - head.born > 0.5` : rien n'a été posé la frame précédente (convoi
+  // désactivé, respawn, lance relâchée). Le tronçon a pu être évacué de la
+  // liste entre-temps ; on en ouvre un neuf plutôt que d'allonger un fantôme.
+  const live = head && now - head.born <= 0.5;
+  const near = live && (px - head.x2) ** 2 + (pz - head.z2) ** 2 <= jump * jump;
+  if (near && (px - head.x) ** 2 + (pz - head.z) ** 2 <= segLen * segLen) {
+    head.x2 = px; head.z2 = pz;
+    // Tant qu'un tronçon est la tête, il est NEUF : son âge ne court qu'à partir
+    // du moment où on le quitte. C'est ce qui remplace le « contact vif » :
+    // sous la roue comme sous le jet, la force vaut toujours 1.
+    head.born = now;
+  } else {
+    // Le nouveau tronçon part du bout du précédent - le ruban reste continu -
+    // SAUF si le point a sauté : il part alors de lui-même.
+    const ax = near ? head.x2 : px, az = near ? head.z2 : pz;
+    const seg = { x: ax, z: az, x2: px, z2: pz, r, born: now, life };
+    holder[s] = seg;
+    grassTracks.unshift(seg);
+  }
+}
+
 function layTracks(v, now, r) {
   const sx = Math.cos(v.heading), sz = -Math.sin(v.heading);   // latéral
   if (!v._trkHead) v._trkHead = [null, null];
   for (let s = 0; s < 2; s++) {
     const h = s ? -TRACK_HALF : TRACK_HALF;
-    const px = v.pos.x + sx * h, pz = v.pos.z + sz * h;
-    const head = v._trkHead[s];
-    // `now - head.born > 0.5` : le véhicule n'a pas posé de trace la frame
-    // précédente (convoi désactivé, respawn...). Le tronçon a pu être évacué de
-    // la liste entre-temps ; on en ouvre un neuf plutôt que d'allonger un
-    // fantôme, ce qui laisserait la trace muette pendant toute sa longueur.
-    if (head && now - head.born <= 0.5
-        && (px - head.x) ** 2 + (pz - head.z) ** 2 <= TRACK_SEG * TRACK_SEG) {
-      head.x2 = px; head.z2 = pz;
-      // Tant qu'un tronçon est la tête, il est NEUF : son âge ne court qu'à
-      // partir du moment où le véhicule le quitte. C'est ce qui remplace le
-      // « contact vif » : sous la roue, la force vaut toujours 1.
-      head.born = now;
-    } else {
-      // Le nouveau tronçon PART du bout du précédent : le ruban reste continu.
-      const ax = head ? head.x2 : px, az = head ? head.z2 : pz;
-      const seg = { x: ax, z: az, x2: px, z2: pz, r, born: now };
-      v._trkHead[s] = seg;
-      grassTracks.unshift(seg);
-    }
+    layRibbon(v._trkHead, s, v.pos.x + sx * h, v.pos.z + sz * h,
+              r, now, TRACK_SEG, TRACK_LIFE, 2.5);
   }
 }
 
@@ -638,32 +661,57 @@ function updateGrassPushers() {
   const now = worldTime;
   if (convoy.active) for (const t of convoy.trucks) layTracks(t, now, 1.3);
   layTracks(car, now, 1.5);
-  // Les empreintes mortes partent par la queue : la liste est ordonnée du plus
-  // récent au plus ancien, il suffit de tronquer.
-  while (grassTracks.length && now - grassTracks[grassTracks.length - 1].born > TRACK_LIFE) grassTracks.pop();
+  // LANCE : l'eau martèle le sol bien plus fort qu'un pneu, et l'herbe MOUILLÉE
+  // reste plaquée bien plus longtemps qu'une herbe simplement roulée - d'où une
+  // durée de vie propre. Tronçons courts et garde de saut serrée : une lance se
+  // balaie vite et par à-coups.
+  if (water.jetHits) {
+    layRibbon(jetHead, 0, water.jetX, water.jetZ, JET_R, now, 5, JET_LIFE, 1.2);
+  }
+  // LARGAGE : une nappe de plusieurs tonnes, lâchée à 60 m/s. Elle couche tout
+  // sur son passage et le terrain reste détrempé. Tronçons LONGS (l'avion file,
+  // et un ruban fin mangerait la moitié des emplacements) et garde de saut large
+  // à proportion.
+  if (water.dropHits) {
+    layRibbon(dropHead, 0, water.dropX, water.dropZ, DROP_R, now, 16, DROP_LIFE, 14);
+  }
 
   pushBuf.length = 0;
   // Le pompier à pied passe devant : c'est lui qu'on regarde de près. Empreinte
   // ponctuelle - pas de x2/z2.
   if (foot.out) pushBuf.push({ x: foot.pos.x, z: foot.pos.z, r: 0.75, force: 0.8 });
 
-  // L'ÂGE, et rien d'autre. Courbe en S sur toute la durée de vie : l'herbe est
-  // à plat sous la roue, puis se redresse continuûment, y compris à l'arrêt.
+  // L'ÂGE, et rien d'autre. Courbe en S sur la durée de vie du tronçon : l'herbe
+  // est à plat dessous, puis se redresse continuûment, y compris à l'arrêt.
+  // La liste est COMPACTÉE dans la même passe. Purger par la queue ne suffisait
+  // pas : un tronçon de tête garde born = now tant qu'un véhicule est dessus,
+  // donc un camion à l'arrêt bloquait la purge et tout ce qui était déposé
+  // ensuite s'accumulait sans fin.
   const cand = [];
-  for (const t of grassTracks) {
-    const force = 1 - ss01(0, TRACK_LIFE, now - t.born);
+  let w = 0;
+  for (let i = 0; i < grassTracks.length; i++) {
+    const t = grassTracks[i];
+    const force = 1 - ss01(0, t.life, now - t.born);
     if (force <= 0.02) continue;
+    grassTracks[w++] = t;
     cand.push({ t, force });
   }
-  // Si les emplacements manquent (convoi entier en train de rouler), ce sont les
-  // tronçons les plus FAIBLES qui sautent - ceux dont la disparition ne se voit
-  // pas. Le tri par récence faisait sauter des tronçons encore pleinement
-  // écrasés, d'une frame à l'autre.
+  grassTracks.length = w;
+
+  // Si les emplacements manquent (convoi entier en train de rouler, largage en
+  // cours), ce sont les tronçons les plus FAIBLES qui sautent - ceux dont la
+  // disparition ne se voit pas.
   const room = TRACK_SLOTS - pushBuf.length;
   if (cand.length > room) {
     cand.sort((a, b) => b.force - a.force);
     cand.length = room;
   }
+  // Remise en ordre SPATIAL : les cercles englobants du shader sont calculés par
+  // groupes d'emplacements consécutifs, ils ne sont serrés que si les
+  // emplacements voisins portent des empreintes voisines.
+  const cx = car.pos.x, cz = car.pos.z;
+  const d2 = (c) => ((c.t.x + c.t.x2) * 0.5 - cx) ** 2 + ((c.t.z + c.t.z2) * 0.5 - cz) ** 2;
+  cand.sort((a, b) => d2(a) - d2(b));
   for (const c of cand) {
     pushBuf.push({ x: c.t.x, z: c.t.z, x2: c.t.x2, z2: c.t.z2, r: c.t.r, force: c.force });
   }

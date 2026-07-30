@@ -2302,13 +2302,21 @@ const glslCol = (hex) => {
 // longue, et la tête de la traînée SUIT la roue au lieu d'être redéposée par
 // à-coups. Coût : une boucle bornée par sommet, sautée d'un bloc pour les
 // touffes hors du cercle englobant (uPushArea).
-export const GRASS_PUSHERS = 24;
+export const GRASS_PUSHERS = 32;
+// Les emplacements sont testés par GROUPES, chacun muni de son cercle englobant.
+// Un cercle unique pour les 32 ne suffit plus : un largage de Canadair pose des
+// empreintes à 100 m du joueur, et le cercle qui les contient TOUTES engloberait
+// alors tout le paysage - chaque touffe visible parcourrait les 32 emplacements.
+// Les empreintes étant rangées par distance, un groupe couvre une portion
+// COMPACTE : une touffe n'examine que le groupe qui la concerne.
+const PUSH_GROUPS = 4;
+const PUSH_PER_GROUP = GRASS_PUSHERS / PUSH_GROUPS;
 // Uniformes PARTAGÉS par l'herbe et le blé : même horloge de vent, mêmes
 // empreintes de roues. Un véhicule couche donc les deux sans code en double.
 const uTimeU = { value: 0 };
 const uPushU = { value: Array.from({ length: GRASS_PUSHERS }, () => new THREE.Vector4(0, 0, 0, 0)) };
 const uPushRFU = { value: Array.from({ length: GRASS_PUSHERS }, () => new THREE.Vector2(0, 0)) };
-const uPushAreaU = { value: new THREE.Vector3(0, 0, 0) };
+const uPushAreaU = { value: Array.from({ length: PUSH_GROUPS }, () => new THREE.Vector3(0, 0, 0)) };
 // Repère du LOD de densité : le point d'où le ChunkManager mesure la distance
 // des tuiles. Le shader DOIT partir du même point que lui, pas de la caméra -
 // celle-ci est 15 m en arrière du véhicule, et les deux mesures ne tomberaient
@@ -2339,7 +2347,6 @@ const GROW_W = 0.10;
 // englobant est recalculé pour que le shader saute la boucle ailleurs.
 export function setGrassPushers(list) {
   const v = uPushU.value, rf = uPushRFU.value;
-  let cx = 0, cz = 0, k = 0;
   for (let i = 0; i < GRASS_PUSHERS; i++) {
     const p = list && list[i];
     if (p && p.r > 0) {
@@ -2347,21 +2354,28 @@ export function setGrassPushers(list) {
       const bz = p.z2 === undefined ? p.z : p.z2;
       v[i].set(p.x, p.z, bx, bz);
       rf[i].set(p.r, p.force === undefined ? 1 : p.force);
-      cx += (p.x + bx) * 0.5; cz += (p.z + bz) * 0.5; k++;
     } else { v[i].set(0, 0, 0, 0); rf[i].set(0, 0); }
   }
-  const area = uPushAreaU.value;
-  if (!k) { area.set(0, 0, 0); return; }
-  cx /= k; cz /= k;
-  // Le cercle doit contenir les DEUX bouts de chaque capsule, pas son milieu.
-  let rad = 0;
-  for (let i = 0; i < GRASS_PUSHERS; i++) {
-    if (rf[i].x <= 0) continue;
-    const s = v[i];
-    rad = Math.max(rad, Math.hypot(s.x - cx, s.y - cz) + rf[i].x,
-                        Math.hypot(s.z - cx, s.w - cz) + rf[i].x);
+  // Un cercle par GROUPE d'emplacements consécutifs. Il doit contenir les DEUX
+  // bouts de chaque capsule, pas son milieu.
+  for (let g = 0; g < PUSH_GROUPS; g++) {
+    const a = g * PUSH_PER_GROUP, b = a + PUSH_PER_GROUP;
+    let gx = 0, gz = 0, n = 0;
+    for (let i = a; i < b; i++) {
+      if (rf[i].x <= 0) continue;
+      gx += (v[i].x + v[i].z) * 0.5; gz += (v[i].y + v[i].w) * 0.5; n++;
+    }
+    if (!n) { uPushAreaU.value[g].set(0, 0, 0); continue; }
+    gx /= n; gz /= n;
+    let rad = 0;
+    for (let i = a; i < b; i++) {
+      if (rf[i].x <= 0) continue;
+      const q = v[i];
+      rad = Math.max(rad, Math.hypot(q.x - gx, q.y - gz) + rf[i].x,
+                          Math.hypot(q.z - gx, q.w - gz) + rf[i].x);
+    }
+    uPushAreaU.value[g].set(gx, gz, rad);
   }
-  area.set(cx, cz, rad);
 }
 
 // Fabrique de matériau de végétation en lames. L'herbe et le blé ne diffèrent
@@ -2414,7 +2428,7 @@ function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpa
       // Cercle contenant TOUTES les empreintes actives. Sans ce test, chaque
       // sommet d'herbe parcourrait les 24 emplacements, y compris à 40 m de
       // toute roue. Avec, des tuiles entières sautent la boucle d'un bloc.
-      uniform vec3 uPushArea;
+      uniform vec3 uPushArea[${PUSH_GROUPS}];
       uniform vec2 uLodC;
       uniform vec3 uWind;
       varying float vH; varying float vRnd; varying float vDry; varying float vNoise;
@@ -2519,10 +2533,12 @@ function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpa
       // calcule en MONDE puis se ramène dans le repère de la touffe : celle-ci
       // porte une rotation Y propre, un décalage appliqué tel quel partirait
       // dans une direction différente pour chaque touffe.
-      if (uPushArea.z > 0.0 && distance(iPos.xz, uPushArea.xy) < uPushArea.z) {
       vec3 bX = normalize(instanceMatrix[0].xyz);
       vec3 bZ = normalize(instanceMatrix[2].xyz);
-      for (int pi = 0; pi < ${GRASS_PUSHERS}; pi++) {
+      for (int pg = 0; pg < ${PUSH_GROUPS}; pg++) {
+      if (uPushArea[pg].z <= 0.0 || distance(iPos.xz, uPushArea[pg].xy) > uPushArea[pg].z) continue;
+      for (int pj = 0; pj < ${PUSH_PER_GROUP}; pj++) {
+        int pi = pg * ${PUSH_PER_GROUP} + pj;
         float pr = uPushRF[pi].x;
         if (pr <= 0.0) continue;
         // Distance au SEGMENT AB, pas à un point : l'empreinte est une capsule.

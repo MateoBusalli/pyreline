@@ -284,6 +284,13 @@ export class WaterSystem {
       }
     }
     this.nDrops = n;
+    // Point d'impact de la lance du JOUEUR, moyenné sur la frame : c'est le
+    // centre de la gerbe, là où l'eau martèle réellement le sol. Publié pour que
+    // la végétation s'y couche (main.js) - une lance à 500 l/min plaque l'herbe
+    // bien plus qu'une roue. Les types cosmétiques (équipiers) et les largages
+    // en sont exclus : eux ne pilotent rien de local.
+    this.jetHits = 0; this.dropHits = 0;
+    let jx = 0, jz = 0, bx = 0, bz = 0;
     // Impacts : mousse (XXL pour le largage) + gouttelettes qui rejaillissent
     for (let k = 0; k < this._splashPend.length; k += 4) {
       const x = this._splashPend[k], y = this._splashPend[k + 1], z = this._splashPend[k + 2];
@@ -292,6 +299,8 @@ export class WaterSystem {
       const ty = this._splashPend[k + 3];
       const bomb = ty === 2 || ty === 4;
       const remote = ty === 3 || ty === 4;
+      if (ty === 0) { jx += x; jz += z; this.jetHits++; }
+      else if (ty === 2) { bx += x; bz += z; this.dropHits++; }
       if (this.fire) this.fire.douse(x, z, bomb ? 2.2 : 1.4, bomb ? 0.1 : 0.02, remote);
       this._spawnFoam(x, y + 0.04, z, bomb ? 2.2 : 1);
       if (Math.random() < (bomb ? 0.7 : 0.5)) {
@@ -304,6 +313,8 @@ export class WaterSystem {
         }
       }
     }
+    if (this.jetHits) { this.jetX = jx / this.jetHits; this.jetZ = jz / this.jetHits; }
+    if (this.dropHits) { this.dropX = bx / this.dropHits; this.dropZ = bz / this.dropHits; }
     // Matrices des gouttes : orientées et étirées le long de la vitesse.
     // Les paquets de largage restent RONDS et gros (jus qui tombe en masse),
     // les gouttes de lance filent en traits fins.
