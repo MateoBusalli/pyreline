@@ -6,6 +6,8 @@ import {
 import { SimplexNoise } from './noise.js';
 import { fireFieldBegin, fireFieldPut, fireFieldEnd, FIELD_CELL } from './firefield.js';
 import { makeSmokeVolMaterial, smokeVolU } from './smokevol.js';
+import { makeFlameVolMaterial, flameVolU } from './flamevol.js';
+import { rotNoise } from './noise3d.js';
 
 // Feu de forêt : automate cellulaire CREUX. Le monde étant infini, il n'y a
 // pas de grille globale - les cellules (5 m) ne sont créées qu'autour des
@@ -25,8 +27,33 @@ const BASE_SPREAD = 0.3;      // chaleur/s poussée à un voisin plein combustib
 const DRY_TIME = 40;          // séchage complet d'une cellule trempée (s)
 const MAX_ACTIVE = 850;       // grand foyer : tout l'intérieur flambe, pas qu'un front
 const FAR_EXTINGUISH = 2000;  // feu abandonné : tout le front à + de 2 km → extinction
-const MAX_FLAMES = 3000;
-const MAX_SMOKE = 1400;  // imposteurs raymarchés : peu de lobes, mais gros
+const MAX_FLAMES = 2000;
+const MAX_SMOKE = 1400;
+// Entraînement des motifs par le vent, en multiples du vecteur vent (lui-même
+// déjà pondéré par sa force). Les deux sont volontairement modérés : le feu doit
+// suivre le vent, pas partir en course.
+const WAVE_ADV = 3.2;    // onde de respiration des flammes
+const FLAME_ADV = 3.2;   // champ de turbulence volumétrique
+// VIVACITÉ DU BRASIER. La turbulence des flammes monte à cette vitesse (m/s),
+// et c'est elle qu'on voit churner. Le terme de vent est le plus gros des deux :
+// un feu par vent nul respire lentement, un feu poussé s'emballe visiblement.
+// C'est le rendu du même phénomène que la propagation accélérée du CA — sauf
+// qu'ici il se lit à l'œil, image par image.
+const FLAME_RISE = 5.0;       // m/s par vent nul
+const FLAME_RISE_WIND = 7.0;  // m/s supplémentaires à pleine force
+// Pencher du mur de feu sous le vent, en MÈTRES de décalage à la crête pour un
+// vent de force 1. Le pied reste planté.
+//
+// PLAFONNÉ À UNE DEMI-CELLULE, et ce n'est pas un réglage d'art. La colonne qui
+// monte au-dessus d'une cellule vient de plus en plus en amont à mesure qu'elle
+// s'élève ; sa hauteur est donc lue dans le champ à un point décalé du pencher.
+// Tant que ce décalage reste sous 2,5 m, le point lu ne quitte pas le texel de
+// la cellule, et les quatre texels que l'interpolation bilinéaire y mélange sont
+// la cellule et ses voisines IMMÉDIATES — précisément celles que _updateFlames
+// balaie pour dimensionner la boîte. La borne est alors exacte. Au-delà, on
+// pourrait réclamer la hauteur d'une cellule à deux cases, hors de portée du
+// balayage, et la boîte trancherait la colonne.
+const FLAME_LEAN = 2.5;
 const MAX_EMBERS = 320;
 const NEAR_FIRE = 45;         // rayon (m) où l'on se compte « dans » l'incendie
 // Le monde n'est chargé qu'à ~400 m (VIEW_RADIUS). Au-delà, un feu continue de
@@ -49,55 +76,19 @@ function smoothstep(a, b, x) {
   return t * t * (3 - 2 * t);
 }
 
-// ===== Rendu du feu et de la fumée : billboards procéduraux =====
-// Les flammes et volutes sont des quads qui font face à la caméra (billboard
-// fait dans le vertex shader), pas des cônes/icosaèdres. Une flamme est
-// entièrement peinte par le fragment shader : forme, turbulence, dégradé de
-// température et dissolution des pointes. La fumée échantillonne une texture
-// douce (bords flous) et roule sur elle-même. Un jeu de textures est généré
-// une seule fois au chargement.
-
-// Bruit fbm tuilable (mélange des 4 coins) : turbulence des flammes qui défile
-// sans couture visible quand on scrolle la texture.
-function makeFlameNoiseTex() {
-  const S = 128;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const ctx = c.getContext('2d');
-  const img = ctx.createImageData(S, S);
-  const sn = new SimplexNoise(9871);
-  const fbm = (x, y) => {
-    let v = 0, amp = 0.6, f = 1;
-    for (let o = 0; o < 4; o++) { v += sn.noise2D(x * f, y * f) * amp; amp *= 0.5; f *= 2; }
-    return v;
-  };
-  for (let y = 0; y < S; y++) {
-    for (let x = 0; x < S; x++) {
-      const u = x / S, w = y / S;
-      // mélange bilinéaire des 4 répliques → tuilable en x et y
-      const v =
-        (fbm(x * 0.06, y * 0.06) * (1 - u) * (1 - w) +
-         fbm((x - S) * 0.06, y * 0.06) * u * (1 - w) +
-         fbm(x * 0.06, (y - S) * 0.06) * (1 - u) * w +
-         fbm((x - S) * 0.06, (y - S) * 0.06) * u * w);
-      const g = Math.max(0, Math.min(255, (v * 0.5 + 0.5) * 255));
-      const i = (y * S + x) * 4;
-      img.data[i] = img.data[i + 1] = img.data[i + 2] = g;
-      img.data[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
-// La fumée n'est plus faite de polygones : chaque bouffée est un imposteur
-// sphérique raymarché (voir smokevol.js). Le quad ci-dessous ne sert qu'à
-// déclencher le parcours dans le fragment shader — il n'a aucune apparence
-// propre. Un lobe en polygones a forcément une peau, donc une silhouette : la
-// dissoudre ne faisait que souligner ses arêtes en coquilles pâles.
-const puffGeo = new THREE.PlaneGeometry(1, 1);
+// ===== Rendu du feu et de la fumée : un seul champ, aucun objet =====
+// Rien de tout ça n'est peint sur une carte, et rien n'a de forme propre. Le
+// champ de feu (firefield.js) tient en espace monde l'intensité de combustion,
+// la hauteur du front et l'altitude de son pied ; le SOL y lit sa nappe, et le
+// MUR de flammes en est reconstruit entier par raymarch (flamevol.js) — les
+// instances n'y sont plus que des boîtes de parcours, sans silhouette. La fumée
+// (smokevol.js) suit le même principe : des sphères de densité qui ne sont que
+// des fenêtres sur un champ de turbulence commun.
+//
+// Le fil directeur est toujours le même : dès qu'un élément visuel porte sa
+// PROPRE enveloppe, l'œil se met à compter les objets, et aucun réglage de bruit
+// n'y change rien. Un champ continu, des volumes qui n'en sont que des fenêtres.
+// Ici ne restent que les braises, qui sont bien de simples points.
 
 // Étincelle : simple point rond doux.
 function makeEmberTex() {
@@ -114,16 +105,13 @@ function makeEmberTex() {
   return new THREE.CanvasTexture(c);
 }
 
-const flameNoiseTex = makeFlameNoiseTex();
 const emberTex = makeEmberTex();
 
-// Uniforms partagés (une horloge pour toute la combustion). uWind est le vent
-// en m/s : il fait DÉRIVER le champ de turbulence des flammes sous le vent.
+// Horloge unique de la combustion. Le bruit 2D et l'intensité qui vivaient ici
+// servaient aux flammes et à la fumée en cartes peintes : les deux sont passées
+// au raymarch volumétrique, qui lit un bruit 3D partagé (noise3d.js).
 const fireUniforms = {
   uTime: { value: 0 },
-  uNoise: { value: flameNoiseTex },
-  uIntensity: { value: 1.15 },
-  uWind: { value: new THREE.Vector2(0, 0.6) },
 };
 
 // Champ d'onde des flammes (CPU) : hauteur, balancement et largeur sont lus
@@ -133,118 +121,13 @@ const fireUniforms = {
 // sa propre graine : de loin ça lisait comme un tas de flammes séparées.)
 const flameWave = new SimplexNoise(4242);
 
-// Flamme = quad à BILLBOARD CYLINDRIQUE : elle pivote autour de l'axe vertical
-// pour faire face à la caméra, mais reste DEBOUT (jamais couchée, jamais vue de
-// tranche) → aucun angle mort « PNG plat ». Peinte par un shader procédural de
-// langues qui lèchent ; larges et additives, les flammes voisines fusionnent en
-// une masse de feu continue. aFuv porte le repère (pas de `map` → pas de `uv`).
-function makeFlameGeo() {
-  const g = new THREE.PlaneGeometry(1, 1);
-  g.translate(0, 0.5, 0); // pied à l'origine, pointe vers le haut
-  g.setAttribute('aFuv', new THREE.Float32BufferAttribute(g.attributes.uv.array.slice(), 2));
-  return g;
-}
+// Le quad ne fait que déclencher le parcours de la boîte de la cellule (voir
+// flamevol.js) : il n'a, lui non plus, aucune apparence propre.
+const flameGeo = new THREE.PlaneGeometry(1, 1);
+// Idem pour la fumée : le quad ne fait que déclencher la traversée de la sphère
+// de densité (smokevol.js), il n'a aucune apparence propre.
+const puffGeo = new THREE.PlaneGeometry(1, 1);
 
-// Billboard cylindrique dans le vertex shader : le quad est construit en espace
-// MONDE (et non plus en espace vue), étalé sur l'axe caméra-droite horizontal et
-// sur l'axe monde-haut → toujours face à nous, toujours vertical. On le fait en
-// monde pour sortir vWorld : le fragment shader échantillonne sa turbulence à la
-// position monde, donc deux billboards voisins lisent le même bruit et leurs
-// langues se raccordent. vBaseY donne la hauteur réelle au-dessus du pied.
-// Garde-fou : caméra à la verticale (vue du dessus) → l'axe vers la caméra est
-// colinéaire au haut, le produit vectoriel dégénère ; on retombe sur +X.
-const CYL_BILLBOARD = /* glsl */ `
-  vec2 iScale = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));
-  vec3 centerW = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-  vec3 upW = vec3(0.0, 1.0, 0.0);
-  vec3 toCam = cameraPosition - centerW;
-  vec3 flatCam = vec3(toCam.x, 0.0, toCam.z);
-  float flatLen = length(flatCam);
-  vec3 rightW = flatLen > 1e-3 ? normalize(cross(upW, flatCam / flatLen)) : vec3(1.0, 0.0, 0.0);
-  vec3 posW = centerW + position.x * iScale.x * rightW + position.y * iScale.y * upW;
-  vWorld = posW;
-  vBaseY = centerW.y;
-  vec4 mvPosition = viewMatrix * vec4(posW, 1.0);
-  gl_Position = projectionMatrix * mvPosition;`;
-
-function makeFlameMaterial() {
-  const m = new THREE.MeshBasicMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide, // cartes fixes : visibles des deux faces
-  });
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.uTime = fireUniforms.uTime;
-    sh.uniforms.uNoise = fireUniforms.uNoise;
-    sh.uniforms.uIntensity = fireUniforms.uIntensity;
-    sh.uniforms.uWind = fireUniforms.uWind;
-    // Vertex : billboard cylindrique (face caméra, toujours vertical)
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 aFuv;\nattribute float aDamp;\nattribute float aSeed;\nvarying vec2 vFuv;\nvarying float vDamp;\nvarying float vSeed;\nvarying vec3 vWorld;\nvarying float vBaseY;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vFuv = aFuv;\n  vDamp = aDamp;\n  vSeed = aSeed;')
-      .replace('#include <project_vertex>', CYL_BILLBOARD);
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform sampler2D uNoise;\nuniform float uIntensity;\nuniform vec2 uWind;\nvarying vec2 vFuv;\nvarying float vDamp;\nvarying float vSeed;\nvarying vec3 vWorld;\nvarying float vBaseY;')
-      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
-        float fy = vFuv.y;
-        float fcx = vFuv.x - 0.5;
-        // --- Turbulence en espace MONDE, donc PARTAGÉE entre billboards ---
-        // Le domaine du bruit ne dépend plus de la carte (avant : vFuv + graine
-        // par instance → chaque flamme brûlait dans son coin). On projette la
-        // position monde sur deux axes horizontaux orthogonaux : quelle que soit
-        // l'orientation du front de flamme, au moins un des deux le traverse et
-        // lui donne du relief. Le tout défile vers le haut (les langues lèchent)
-        // et dérive sous le vent. Deux quads côte à côte lisent la MÊME valeur :
-        // les langues se continuent d'une carte à l'autre → une nappe de feu.
-        float hw = max(0.0, vWorld.y - vBaseY);   // hauteur réelle au-dessus du pied
-        float wa = uWind.x * 0.62 + uWind.y * 0.78;
-        float wb = uWind.x * 0.78 - uWind.y * 0.62;
-        float ha = vWorld.x * 0.62 + vWorld.z * 0.78 - wa * uTime * 2.0;
-        float hb = vWorld.x * 0.78 - vWorld.z * 0.62 - wb * uTime * 2.0;
-        // Trois octaves : l'échelle monde est bien plus « large » que l'ancien
-        // domaine par-quad (une carte ne couvrait qu'une fraction du bruit), il
-        // faut donc une octave fine pour retrouver la dentelle des bords, sinon
-        // chaque carte redevient un lobe lisse.
-        float s1 = texture2D(uNoise, vec2(ha * 0.055, hw * 0.075 - uTime * 0.55)).r;
-        float s2 = texture2D(uNoise, vec2(hb * 0.115, hw * 0.16 - uTime * 1.05)).r;
-        float s3 = texture2D(uNoise, vec2(ha * 0.34 + hb * 0.12, hw * 0.45 - uTime * 2.1)).r;
-        float n = s1 * 0.46 + s2 * 0.33 + s3 * 0.21;
-        // Profil horizontal : large au pied, pincé en haut, bords ondulés
-        float edge = (0.5 - 0.4 * fy) * (0.5 + 0.95 * n);
-        float body = smoothstep(edge, edge * 0.04, abs(fcx));
-        // Front supérieur mangé par le bruit → des LANGUES qui se détachent
-        float front = 0.28 + n * 0.95;
-        body *= 1.0 - smoothstep(front - 0.14, front + 0.14, fy);
-        body *= smoothstep(0.0, 0.06, fy);                     // fondu au pied
-        // Rampe de température : cœur blanc-jaune → orange → pointe rouge sombre.
-        // Elle suit surtout la hauteur MONDE (hw), pas la hauteur relative de la
-        // carte : sinon une flamme courte est blanche à son sommet là où sa
-        // voisine haute est déjà rouge, et la différence de teinte redessine le
-        // contour de chaque quad. Ancrée au monde, la teinte est un dégradé
-        // continu sur toute la masse. Un peu de fy subsiste pour que les grandes
-        // langues rougissent quand même à leur pointe. Échelle monde généreuse
-        // (5 m) : un feu de cime doit rester orange haut, pas rougir dès 3 m.
-        // La base tirait au blanc-jaune (1.5, 1.28, 0.55) : en ADDITIF par-dessus
-        // un sol clair, ça ne donne pas du feu mais du crème délavé — c'est ce
-        // qui faisait lire les flammes comme des cônes pâles posés sur le décor.
-        // Il faut du rouge dominant et un vert bien plus bas : la saturation est
-        // ce qui survit à l'addition, pas la luminosité.
-        float tRamp = mix(clamp(hw / 5.0, 0.0, 1.0), fy, 0.6);
-        vec3 col = mix(vec3(1.55, 0.92, 0.26), vec3(1.35, 0.38, 0.06), smoothstep(0.0, 0.5, tRamp));
-        col = mix(col, vec3(0.72, 0.10, 0.015), smoothstep(0.5, 1.0, tRamp));
-        col += vec3(0.34, 0.20, 0.05) * smoothstep(0.3, 0.0, abs(fcx)) * (1.0 - tRamp); // cœur chaud
-        diffuseColor.rgb = col * uIntensity;
-        // vSeed ne décale plus le bruit (ça découplait les flammes) : il ne reste
-        // qu'un souffle d'opacité par carte, assez pour éviter l'effet papier peint.
-        // 0.45 et non 0.55 : la densité a doublé et le bruit est désormais
-        // cohérent entre cartes, donc la somme additive monte beaucoup plus vite
-        // qu'avant — sans cette baisse le cœur du foyer crame en blanc pur.
-        diffuseColor.a = body * vDamp * 0.45 * (0.94 + 0.12 * vSeed);`);
-  };
-  return m;
-}
-
-
-const flameGeo = makeFlameGeo();
 
 export class FireSystem {
   constructor(scene, terrain) {
@@ -280,21 +163,29 @@ export class FireSystem {
     this._dzOut = new Map();  // client : "ix,iz" → eau accumulée à transmettre
     this._nw = null;          // client : vent reçu du host (cible de lissage)
 
-    // --- Flammes : billboards procéduraux (voir makeFlameMaterial). aDamp
-    // fait fondre la flamme sous l'arrosage, aSeed décorrèle la turbulence. ---
-    this.flames = [];           // { x, y, z, s, seed, cell, dead }
+    // --- Flammes : UNE boîte de parcours par cellule qui brûle. Elle ne porte
+    // aucune forme — le mur de feu est reconstruit en entier depuis le champ
+    // continu (voir flamevol.js), la boîte dit seulement au raymarch où
+    // chercher. aCell donne la cellule qu'elle possède, ce qui garantit que deux
+    // boîtes qui se recouvrent n'intègrent jamais la même matière. ---
+    this.flames = [];           // { x, y, z, h, cell, dead }
     const fgeo = flameGeo.clone();
-    this._flDamp = new Float32Array(MAX_FLAMES).fill(1);
-    this._flSeed = new Float32Array(MAX_FLAMES);
-    fgeo.setAttribute('aDamp', new THREE.InstancedBufferAttribute(this._flDamp, 1).setUsage(THREE.DynamicDrawUsage));
-    fgeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(this._flSeed, 1).setUsage(THREE.DynamicDrawUsage));
-    this.flameMesh = new THREE.InstancedMesh(fgeo, makeFlameMaterial(), MAX_FLAMES);
+    this._flAttr = new Float32Array(MAX_FLAMES * 2);
+    fgeo.setAttribute('aCell', new THREE.InstancedBufferAttribute(this._flAttr, 2).setUsage(THREE.DynamicDrawUsage));
+    this.flameMesh = new THREE.InstancedMesh(fgeo, makeFlameVolMaterial(), MAX_FLAMES);
     this.flameMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.flameMesh.frustumCulled = false;
     this.flameMesh.renderOrder = 2;
     this.flameMesh.count = 0;
     scene.add(this.flameMesh);
     this.smokeCarry = 0;
+    this._wavX = 0; this._wavZ = 0;  // décalage accumulé de l'onde (voir _flameHeight)
+    this._noiseV = new THREE.Vector3(); // tampon d'advection des champs de bruit
+    // Couronne de cellules intactes qui bordent le foyer (voir _manageFlames).
+    // Deux ensembles échangés d'une frame à l'autre : aucune allocation.
+    this._rim = new Set();
+    this._rimPrev = new Set();
+    this._burnIdx = new Int32Array(MAX_FLAMES); // boîtes qui brûlent (vs couronne)
     this.emberCarry = 0;
     this.smolder = [];        // cellules brûlées qui couvent (fumée résiduelle)
     this.smolderCarry = 0;
@@ -314,8 +205,9 @@ export class FireSystem {
     this.smokeMesh.frustumCulled = false;
     this.smokeMesh.castShadow = false;
     this.smokeMesh.receiveShadow = false;
-    // Après les flammes (renderOrder 2) : le voile de suie passe DEVANT le feu,
-    // comme sur un vrai foyer où la fumée sort du brasier et le masque en partie.
+    // Après les flammes (2) ET après l'eau (2.5, voir WATER_ORDER dans
+    // water.js) : le voile de suie passe DEVANT le feu, comme sur un vrai foyer
+    // où la fumée sort du brasier et le masque en partie.
     this.smokeMesh.renderOrder = 3;
     this.smokeMesh.count = 0;
     scene.add(this.smokeMesh);
@@ -478,6 +370,7 @@ export class FireSystem {
     if (c.dug) return;
     if (c.st === 1) { // on creuse une cellule en feu : étouffée net
       this.active.delete(c);
+      c.fh = 0;
       if (c.flames) {
         for (const f of c.flames) f.dead = true;
         c.flames = null;
@@ -520,7 +413,8 @@ export class FireSystem {
       const gy = heightAt(x, z);
       // st : 0 intacte, 1 en feu, 2 brûlée. heat : jauge d'ignition (0..1).
       // wet : humidité, absorbe la chaleur avant la jauge puis sèche.
-      c = { ix, iz, x, z, gy, st: 0, fuel: this._fuelAt(x, z, gy), heat: 0, wet: 0, life: 0, flames: null };
+      c = { ix, iz, x, z, gy, st: 0, fuel: this._fuelAt(x, z, gy), heat: 0, wet: 0, life: 0,
+             lit: 0, flames: null };
       this.cells.set(key, c);
     }
     return c;
@@ -609,6 +503,12 @@ export class FireSystem {
     c.st = 1;
     c.ctrl = ctrl; // 0 = feu sauvage ; >0 = brûlage dirigé (couronnes restantes)
     c.heat = 1;
+    // EMBRASEMENT PROGRESSIF. L'automate est discret : il bascule une cellule
+    // entière de 5 m d'un coup, tous les TICK. Sans rampe, le feu ne se propage
+    // pas, il se TÉLÉPORTE de carré en carré. `lit` monte de 0 à 1 en ~1 s et
+    // pilote à la fois la hauteur des flammes et l'intensité de la nappe : la
+    // cellule s'allume au lieu d'apparaître.
+    c.lit = 0;
     // Temps de résidence des flammes : l'intérieur du foyer reste en feu pendant
     // que le front avance (zone embrasée, pas un anneau). Court dans l'herbe,
     // TRÈS long en pinède/futaie (le combustible lourd brûle des minutes).
@@ -621,7 +521,11 @@ export class FireSystem {
     this._wetDirty = true;
     // Le sol noircit dès l'embrasement : le front laisse sa trace derrière
     // lui. Trace resserrée pour le brûlage dirigé (bande fine, pas une dalle).
-    this.terrain.scorch(c.x, c.z, CELL * (ctrl ? 0.55 : 0.8));
+    // `false` : on NE RASE PAS l'herbe maintenant. Le sol noircit tout de suite
+    // (il est de toute façon masqué par la nappe de feu), mais les lames restent
+    // debout et se font consumer par le shader au rythme du champ de feu. Elles
+    // sont rasées pour de bon à l'extinction de la cellule, dans _burnOut.
+    this.terrain.scorch(c.x, c.z, CELL * (ctrl ? 0.55 : 0.8), false);
     // Les flammes visuelles ne sont PAS créées ici : _manageFlames les alloue aux
     // seules cellules proches du joueur (voir FLAME_DIST) et les libère quand on
     // s'éloigne → un foyer hors de vue ne coûte aucune flamme.
@@ -637,11 +541,16 @@ export class FireSystem {
     c.st = 1;
     c.ctrl = ctrl;
     c.heat = 1;
+    c.lit = 0;      // même rampe d'embrasement que _igniteCell
     c.life = 1e9;
     this.active.add(c);
     this.wetCells.delete(c);
     this._wetDirty = true;
-    this.terrain.scorch(c.x, c.z, CELL * (ctrl ? 0.55 : 0.8));
+    // `false` : on NE RASE PAS l'herbe maintenant. Le sol noircit tout de suite
+    // (il est de toute façon masqué par la nappe de feu), mais les lames restent
+    // debout et se font consumer par le shader au rythme du champ de feu. Elles
+    // sont rasées pour de bon à l'extinction de la cellule, dans _burnOut.
+    this.terrain.scorch(c.x, c.z, CELL * (ctrl ? 0.55 : 0.8), false);
   }
 
   // Extinction reçue du host (consumée ou noyée, il ne dit pas - `wet` porte
@@ -658,59 +567,110 @@ export class FireSystem {
     }
   }
 
-  // Crée les flammes d'une cellule (si budget dispo). Appelé par _manageFlames.
+  // Crée la boîte de parcours d'une cellule (si budget dispo). Appelé par
+  // _manageFlames. UNE seule par cellule : il n'y a plus de « flammes » à
+  // répartir, seulement un volume à borner. Semer trois à cinq ellipsoïdes par
+  // cellule ne servait qu'à masquer les trous entre leurs enveloppes — le champ
+  // continu n'en a aucun, et une boîte de 5 m coûte moins que cinq ellipsoïdes.
+  // NB : « boîte de couronne » n'est pas un attribut de la boîte, c'est un état
+  // de sa CELLULE, lu au moment où on s'en sert (c.st === 1). L'inscrire ici
+  // serait un piège : le feu se propage précisément DANS la couronne, et comme
+  // on ne réalloue pas une boîte qui existe déjà, l'étiquette resterait collée à
+  // vie. Toute cellule nouvellement en feu se serait retrouvée marquée
+  // « couronne » — et donc muette : plus une seule bouffée de fumée sur tout le
+  // sinistre au bout de quelques secondes.
   _allocFlames(c) {
-    if (c.flames || this.flames.length >= MAX_FLAMES - 6) return;
-    c.flames = [];
-    const ctrl = c.ctrl > 0; // brûlage dirigé : flammes basses et modestes
-    // Densité : 2 flammes par cellule de 5 m laissaient des TROUS entre les
-    // cartes, et l'œil comptait les billboards. On en met le double, étalées sur
-    // toute la cellule et un peu au-delà pour recouvrir les voisines.
-    const n = ctrl ? 2 : 4 + (c.fuel > 0.6 ? 2 : 0);
-    const sc = ctrl ? 0.45 : 1.05; // flammes resserrées sur la ligne de torche
-    for (let i = 0; i < n; i++) {
-      const fx = c.x + (Math.random() - 0.5) * CELL * sc;
-      const fz = c.z + (Math.random() - 0.5) * CELL * sc;
-      const f = {
-        x: fx, y: heightAt(fx, fz), z: fz,
-        s: (0.85 + c.fuel * 1.7) * (0.7 + Math.random() * 0.6) * (ctrl ? 0.55 : 1),
-        // Hauteur : basse dans l'herbe ET les cultures (combustible léger), TRÈS
-        // haute seulement en pinède/futaie (feu de cime, fuel > 0.6). Le
-        // contre-feu, lui, reste toujours un feu courant au ras du sol.
-        hMul: ctrl
-          ? 1.1 + Math.random() * 0.35
-          : (1.4 + Math.max(0, c.fuel - 0.6) * 8.5) * (0.8 + Math.random() * 0.5),
-        seed: Math.random(),
-        cell: c, // pour lire l'humidité : les flammes rapetissent sous le jet
-        dead: false,
-      };
-      c.flames.push(f);
-      this.flames.push(f);
-    }
+    if (c.flames || this.flames.length >= MAX_FLAMES - 1) return;
+    // c.flames reste un TABLEAU : une demi-douzaine d'endroits libèrent les
+    // flammes d'une cellule en le parcourant.
+    const f = { x: c.x, y: c.gy, z: c.z, h: 1, cell: c, dead: false };
+    c.flames = [f];
+    this.flames.push(f);
   }
 
-  // Alloue/libère les flammes selon la distance au joueur : seul le feu proche
-  // (dans la zone chargée) est matérialisé, le reste ne coûte rien à afficher.
+  // Hauteur du front sur une cellule, en mètres. C'est la SEULE géométrie qui
+  // reste décidée côté CPU : elle part dans le champ (canal B) et le shader la
+  // relit en bilinéaire, donc la crête passe d'une cellule à l'autre sans
+  // marche. Basse dans l'herbe et les cultures (combustible léger), très haute
+  // en pinède et futaie (feu de cime, fuel > 0.6) ; le contre-feu, lui, reste
+  // toujours un feu courant au ras du sol.
+  _flameHeight(c, damp) {
+    if (c.ctrl > 0) return 1.6 * damp;
+    const base = (0.85 + c.fuel * 1.7) * (1.4 + Math.max(0, c.fuel - 0.6) * 8.5) * 2.3;
+    // Respiration PARTAGÉE : hauteur lue dans un champ aux coordonnées MONDE de
+    // la cellule, advecté par le vent. Les voisines montent et redescendent
+    // ensemble → des vagues traversent le brasier, au lieu du scintillement
+    // désordonné qu'on avait avec une phase par flamme.
+    const wv = flameWave.noise2D(c.x * 0.05 + this._wavX, c.z * 0.05 + this._wavZ) * 0.62
+             + flameWave.noise2D(c.x * 0.15 + this._wavX * 2.1, c.z * 0.15 + this._wavZ * 2.1) * 0.38;
+    // Le vent creuse aussi l'AMPLITUDE de la respiration : par vent nul le mur
+    // ondule à peine, sous rafale il bat franchement.
+    return base * damp * (0.80 + (0.42 + 0.30 * this.windSpeed) * wv);
+  }
+
+  // Alloue/libère les boîtes de parcours selon la distance au joueur : seul le
+  // feu proche (dans la zone chargée) est matérialisé, le reste ne coûte rien à
+  // afficher.
+  //
+  // LA COURONNE, et pourquoi elle est indispensable. Une boîte n'a le droit
+  // d'intégrer que SA cellule (la partition, voir flamevol.js) — sans quoi deux
+  // boîtes qui se recouvrent compteraient deux fois la même matière. Mais le
+  // champ, lui, est interpolé : la couverture déborde d'un bon mètre sur les
+  // cellules intactes voisines, et c'est justement là que se joue la lisière.
+  // Faute de boîte pour l'intégrer, cette matière-là n'était jamais dessinée, et
+  // le mur se retrouvait tranché par un PLAN VERTICAL exactement sur la grille
+  // de l'automate. D'où l'escalier de 5 m sur le pourtour du foyer — et, bien
+  // pire, un RECTANGLE TRANSPARENT chaque fois qu'une cellule s'éteignait au
+  // milieu du brasier : le trou qu'elle laissait avait quatre murs bien droits.
+  //
+  // On donne donc une boîte à toute cellule intacte qui touche une cellule en
+  // feu. Elle ne coûte presque rien : son propre texel est à zéro, la garde de
+  // couverture du shader rejette la moitié de ses pas, et elle ne représente que
+  // le périmètre du foyer, pas sa surface.
   _manageFlames(px, pz) {
     const F2 = FLAME_DIST * FLAME_DIST;
+    const rim = this._rim, prev = this._rimPrev;
+    rim.clear();
     for (const c of this.active) {
       const d2 = (c.x - px) ** 2 + (c.z - pz) ** 2;
       if (d2 < F2) {
         if (!c.flames) this._allocFlames(c);
+        for (let d = 0; d < 8; d++) {
+          const n = this._cellAt(c.ix + NEIGH[d][0], c.iz + NEIGH[d][1]);
+          if (n.st !== 1) rim.add(n);
+        }
       } else if (c.flames) {
         for (const f of c.flames) f.dead = true;
         c.flames = null;
       }
     }
+    // Les cellules en feu ont servi les premières : si le budget est serré,
+    // c'est la couronne qui saute, et son absence se voit bien moins.
+    for (const n of rim) if (!n.flames) this._allocFlames(n);
+    // Ce qui bordait le foyer la frame d'avant et ne le borde plus est rendu.
+    for (const n of prev) {
+      if (!rim.has(n) && n.flames && n.st !== 1) {
+        for (const f of n.flames) f.dead = true;
+        n.flames = null;
+      }
+    }
+    this._rim = prev;       // vidé au début de la prochaine passe
+    this._rimPrev = rim;
   }
 
   _burnOut(c) {
     c.st = 2;
     this.active.delete(c);
+    c.fh = 0;   // plus de hauteur de flamme : elle borne les boîtes voisines
     if (c.flames) {
       for (const f of c.flames) f.dead = true;
       c.flames = null;
     }
+    // Rasage RÉEL de l'herbe, maintenant seulement. Le shader l'a déjà fait
+    // disparaître visuellement pendant la combustion (voir _igniteCell) ; ici on
+    // libère les instances et on rend l'état persistant pour les chunks qui se
+    // rechargeront. Rien ne bouge à l'écran : il n'y a plus rien à retirer.
+    this.terrain.razeGrass(c.x, c.z, CELL * (c.ctrl ? 0.55 : 0.8));
     // La cellule ne s'éteint pas net : elle passe en COMBUSTION LENTE. La cendre
     // et le sous-bois fument longtemps (les grands feux de Gironde/Landes couvent
     // des heures) → le brûlé reste vivant, il n'y a jamais « plus rien ».
@@ -909,7 +869,6 @@ export class FireSystem {
     }
 
     fireUniforms.uTime.value = t;
-    fireUniforms.uWind.value.set(this.windX * this.windSpeed, this.windZ * this.windSpeed);
     this._px = playerPos.x;
     this._pz = playerPos.z;
 
@@ -918,24 +877,57 @@ export class FireSystem {
     // les cellules y passent, sans limite de distance : c'est une texture, une
     // cellule de plus ne coûte qu'un octet. C'est CE bloc qui fait que la ligne
     // de feu inonde le terrain au lieu d'être une collection de flammes. ---
-    fireFieldBegin(playerPos.x, playerPos.z);
+    // ONDE DE RESPIRATION, advectée par le vent. Le décalage est ACCUMULÉ frame
+    // par frame : la formule précédente valait `vent × temps absolu`, or le cap
+    // du vent dérive en permanence — la vitesse apparente de l'onde contenait
+    // donc un terme proportionnel à la DURÉE DE LA PARTIE et s'emballait au bout
+    // de quelques minutes, même par vent faible. Ici elle vaut toujours
+    // exactement WAVE_ADV fois le vent, plus un filet propre pour qu'un vent nul
+    // ne fige pas le brasier. Elle est intégrée AVANT l'écriture du champ, qui
+    // s'en sert désormais pour la hauteur des flammes.
+    this._wavX -= (this.windX * this.windSpeed * WAVE_ADV + 0.45) * 0.085 * dt;
+    this._wavZ -= (this.windZ * this.windSpeed * WAVE_ADV + 0.38) * 0.085 * dt;
+    // Étendue de relief occupée par le foyer : elle cale l'encodage 8 bits de
+    // l'altitude du sol dans le champ (canal A). Recalculée à chaque frame, elle
+    // suit le feu au lieu de gaspiller sa dynamique sur tout le monde chargé.
+    let gyMin = Infinity, gyMax = -Infinity;
+    for (const c of this.active) {
+      if (c.gy < gyMin) gyMin = c.gy;
+      if (c.gy > gyMax) gyMax = c.gy;
+    }
+    if (gyMin > gyMax) { gyMin = 0; gyMax = 1; }
+    fireFieldBegin(playerPos.x, playerPos.z, gyMin, Math.max(1, gyMax - gyMin));
+    // Vitesse de la rampe d'embrasement : ~1 s pour qu'une cellule passe de
+    // l'herbe intacte au plein foyer. Plus court, on revoit le carré apparaître ;
+    // plus long, le front donne l'impression de traîner derrière la simulation.
+    const litRate = dt / 1.0;
     for (const c of this.active) {
       // Même atténuation que les flammes : une cellule arrosée cesse de rayonner
       // → on voit le jet éteindre la nappe, pas seulement rapetisser les flammes.
       const damp = 1 - Math.min(1, c.wet / 0.55) * 0.85;
       const fade = Math.min(1, c.life * 0.4); // s'éteint sur les 2,5 dernières s
+      // Montée en puissance de la cellule (voir _igniteCell). La nappe étant
+      // interpolée entre texels, une cellule qui monte progressivement fait
+      // AVANCER le bord du feu de façon continue au lieu de le faire sauter d'un
+      // carré de 5 m à chaque tick de l'automate.
+      c.lit = c.lit < 1 ? Math.min(1, c.lit + litRate) : 1;
       // Le brûlage dirigé est une ligne de torche, pas un embrasement : moitié
       // d'intensité, sinon le contre-feu inonderait le terrain comme le sinistre.
-      fireFieldPut(c.ix, c.iz, damp * fade * (c.ctrl ? 0.5 : 1), damp * 0.4);
+      // Les deux derniers arguments sont le RELIEF du front (hauteur de flamme,
+      // altitude du pied) : c'est de là, et de nulle part ailleurs, que le mur
+      // de feu tire sa forme.
+      c.fh = this._flameHeight(c, damp * fade * c.lit);
+      fireFieldPut(c.ix, c.iz, damp * fade * c.lit * (c.ctrl ? 0.5 : 1),
+        damp * 0.4 * c.lit, c.fh, c.gy);
     }
     // Le brûlé qui couve garde des braises sombres : l'intérieur du foyer reste
     // rougeoyant derrière le front au lieu de redevenir un aplat noir net.
     for (const c of this.smolder) fireFieldPut(c.ix, c.iz, 0, Math.min(1, c.smolder / 18));
-    fireFieldEnd(t, this.windX * this.windSpeed, this.windZ * this.windSpeed);
+    fireFieldEnd(t, this.windX * this.windSpeed, this.windZ * this.windSpeed, dt);
 
     this._updateSmokeLight(t);
     this._manageFlames(playerPos.x, playerPos.z); // alloue/libère selon distance
-    this._updateFlames(t, dt);
+    this._updateFlames(dt);
     this._updateSmolder(dt);
     this._updateSmoke(dt);
     this._updateEmbers(dt);
@@ -1024,50 +1016,122 @@ export class FireSystem {
     return true;
   }
 
-  _updateFlames(t, dt) {
+  _updateFlames(dt) {
     const dummy = this._dummy;
     let j = 0;
     for (const f of this.flames) if (!f.dead) this.flames[j++] = f;
     this.flames.length = j;
+    // TRI PAR PROFONDEUR. Le composite « over » n'est pas commutatif, à la
+    // différence de l'additif qu'on vient de quitter : deux langues qui se
+    // croisent ne donnent pas le même résultat selon l'ordre de dessin. Or cet
+    // ordre changeait à chaque compactage du tableau, donc le foyer se serait mis
+    // à scintiller. On les trie du plus loin au plus près, comme la fumée.
+    const cam = this.camPos;
+    if (cam) {
+      for (let i = 0; i < j; i++) {
+        const f = this.flames[i];
+        const dx = f.x - cam.x, dy = f.y - cam.y, dz = f.z - cam.z;
+        f.d2 = dx * dx + dy * dy + dz * dz;
+      }
+      this.flames.sort((a, b) => b.d2 - a.d2);
+    }
     const count = Math.min(j, MAX_FLAMES);
-    // Déplacement du champ d'onde : il remonte le vent (le motif défile donc
-    // dans le sens du vent) plus une dérive propre, sinon un vent nul figerait
-    // la respiration du feu.
-    const wdx = -this.windX * this.windSpeed * t * 0.9 + t * 0.22;
-    const wdz = -this.windZ * this.windSpeed * t * 0.9 + t * 0.16;
+    // PENCHER DU FRONT, en mètres au sommet de la flamme. Le pied reste planté,
+    // la crête part sous le vent : c'est ce qui incline le mur. Le shader
+    // « dé-penche » l'échantillon avant de lire le champ, donc rien ne bouge
+    // dans le champ lui-même. Les boîtes, elles, gardent la largeur EXACTE de
+    // leur cellule : elles possèdent une colonne verticale, pas la colonne
+    // penchée (voir la partition dans flamevol.js).
+    const lx = this.windX * this.windSpeed * FLAME_LEAN;
+    const lz = this.windZ * this.windSpeed * FLAME_LEAN;
+    flameVolU.uLean.value.set(lx, lz);
+    const half = CELL * 0.5;
+    const cells = this.cells;
+    // Index compact des boîtes qui BRÛLENT vraiment : la fumée et les braises
+    // s'en émettent, jamais de la couronne (qui n'est que de l'herbe intacte
+    // servant à recoller la lisière, voir _manageFlames).
+    const burn = this._burnIdx;
+    let nBurn = 0;
     for (let i = 0; i < count; i++) {
       const f = this.flames[i];
-      const ph = f.seed * 6.283;
-      // Feedback d'arrosage : la flamme rapetisse à mesure que l'humidité de
-      // sa cellule approche du seuil d'extinction (0.55) - on VOIT le jet gagner
-      const damp = 1 - Math.min(1, f.cell.wet / 0.55) * 0.85;
-      // Respiration PARTAGÉE : hauteur, largeur et balancement viennent d'un même
-      // champ lu aux coordonnées monde de la flamme (voir flameWave). Les voisines
-      // montent et se penchent ensemble → des vagues traversent le brasier, au
-      // lieu du scintillement désordonné qu'on avait avec une phase par flamme.
-      const wv = flameWave.noise2D(f.x * 0.05 + wdx, f.z * 0.05 + wdz) * 0.62
-               + flameWave.noise2D(f.x * 0.15 + wdx * 2.1, f.z * 0.15 + wdz * 2.1) * 0.38;
-      // Il reste un filet de vacillement propre (haute fréquence, faible amplitude)
-      // pour que deux flammes superposées ne soient pas rigoureusement synchrones.
-      const flick = 0.80 + 0.42 * wv + 0.07 * Math.sin(t * 17 + ph);
-      const h = f.s * f.hMul * damp * flick;
-      // Large : les flammes voisines se recouvrent → une masse, pas des tongues isolées
-      const w = f.s * 1.35 * (0.6 + 0.4 * damp) * (0.92 + 0.13 * wv);
-      const sway = wv * 0.18 + this.windX * this.windSpeed * 0.15;
-      dummy.position.set(f.x + sway, f.y, f.z + this.windZ * this.windSpeed * 0.15);
+      const c = f.cell;
+      if (c.st === 1) burn[nBurn++] = i;
+      const h = Math.max(0.4, c.fh || 1);
+      f.h = h;
+      // BORNES PRISES SUR LE VOISINAGE, et pas sur la seule cellule. Deux
+      // raisons qui se cumulent. D'abord le shader lit hauteur et altitude dans
+      // le champ, donc en BILINÉAIRE : près du bord d'une cellule elles valent
+      // déjà la moyenne avec la voisine. Ensuite la colonne qui monte au-dessus
+      // de MA cellule vient, à mesure qu'elle s'élève, de cellules situées de
+      // plus en plus en AMONT (c'est le pencher). Dans les deux cas la matière
+      // qui traverse ma boîte peut appartenir à une voisine bien plus haute ou
+      // bien plus basse — une cellule d'herbe collée à une pinède se voyait
+      // ainsi réclamer une colonne de 12 m alors que sa boîte n'en mesurait que
+      // 4, et la boîte tranchait le reste au couteau. C'étaient les RECTANGLES
+      // qu'on voyait en travers du brasier. Le pencher restant sous les 5 m de
+      // la cellule, les huit voisines suffisent à borner le tout.
+      let topY = f.y + h * 1.15;
+      let baseY = f.y;
+      for (let d = 0; d < 8; d++) {
+        const n = cells.get(`${c.ix + NEIGH[d][0]},${c.iz + NEIGH[d][1]}`);
+        if (n === undefined) continue;
+        if (n.gy < baseY) baseY = n.gy;
+        if (n.fh > 0) { const t = n.gy + n.fh * 1.15; if (t > topY) topY = t; }
+      }
+      // La base descend franchement sous le sol : l'altitude étant interpolée,
+      // elle peut plonger vers la voisine d'aval, et c'est le PIED de la flamme
+      // — le plus dense — qui serait tranché.
+      const base = baseY - 1.5;
+      const top = topY + 1.0;
+      const hy = (top - base) * 0.5;
+      // L'instance ne porte qu'une BOÎTE : centre et demi-extensions. Aucune
+      // forme — tout le brasier est reconstruit depuis le champ (flamevol.js).
+      dummy.position.set(f.x, base + hy, f.z);
       dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(Math.max(0.05, w), Math.max(0.2, h), Math.max(0.05, w));
+      dummy.scale.set(half, hy, half);
       dummy.updateMatrix();
       this.flameMesh.setMatrixAt(i, dummy.matrix);
-      this._flDamp[i] = Math.max(0, damp);
-      this._flSeed[i] = f.seed;
+      // Cellule possédée : la partition qui interdit à deux boîtes qui se
+      // recouvrent d'intégrer deux fois la même matière.
+      this._flAttr[i * 2] = f.x;
+      this._flAttr[i * 2 + 1] = f.z;
     }
     this.flameMesh.count = count;
     this.flameMesh.instanceMatrix.needsUpdate = true;
-    this.flameMesh.geometry.attributes.aDamp.needsUpdate = true;
-    this.flameMesh.geometry.attributes.aSeed.needsUpdate = true;
+    this.flameMesh.geometry.attributes.aCell.needsUpdate = true;
 
-    if (count > 0) {
+    // Advection des champs de turbulence, en unités de texture. La texture 3D
+    // étant tuilable, on replie modulo 1 : aucune perte de précision, même après
+    // des heures de jeu. Le déplacement est TOURNÉ dans le repère
+    // d'échantillonnage (voir NOISE_ROT dans noise3d.js) : c'est là que vit le
+    // décalage, et c'est la seule façon que le repli modulo 1 continue de
+    // correspondre au pavage de la texture.
+    const v = this._noiseV;
+    const wx = this.windX * this.windSpeed, wz = this.windZ * this.windSpeed;
+    // Vivacité pilotée par le vent (voir FLAME_RISE) : c'est ce terme qui fait
+    // qu'un brasier sous rafale bouge deux fois plus vite qu'un feu couvant.
+    flameVolU.uRise.value = FLAME_RISE + this.windSpeed * FLAME_RISE_WIND;
+    const sc = flameVolU.uScale.value;
+    rotNoise(-wx * FLAME_ADV * sc * dt, -flameVolU.uRise.value * sc * dt,
+      -wz * FLAME_ADV * sc * dt, v);
+    const fd = flameVolU.uDrift.value;
+    fd.x = (fd.x + v.x) % 1;
+    fd.y = (fd.y + v.y) % 1;
+    fd.z = (fd.z + v.z) % 1;
+
+    // Idem pour la fumée, dont le bruit est lui aussi passé en espace MONDE
+    // (voir dens() dans smokevol.js). Le champ est transporté à la vitesse
+    // MOYENNE de la colonne — montée, plus le cisaillement du vent à mi-hauteur.
+    // Sans ce transport, les bouffées traverseraient un motif planté dans le
+    // monde : elles auraient l'air de nager dedans au lieu de churner sur place.
+    const ss = smokeVolU.uWScale.value;
+    rotNoise(-wx * 3.2 * ss * dt, -8.3 * ss * dt, -wz * 3.2 * ss * dt, v);
+    const sd = smokeVolU.uWDrift.value;
+    sd.x = (sd.x + v.x) % 1;
+    sd.y = (sd.y + v.y) % 1;
+    sd.z = (sd.z + v.z) % 1;
+
+    if (nBurn > 0) {
       // La fumée s'échappe des flammes. Le plafond était à 45 bouffées/s : un
       // sinistre de 500 cellules fumait donc exactement autant qu'un feu de
       // broussailles, et le panache n'arrivait plus à couvrir son propre foyer.
@@ -1077,31 +1141,37 @@ export class FireSystem {
       // leur surface écran. Doubler le débit pour boucher le ciel quadruplerait
       // presque la facture. Le vrai gain de couverture vient du profil de densité
       // élargi (voir dens() dans smokevol.js), qui est gratuit.
-      this.smokeCarry += dt * Math.min(count * 0.22, 65);
+      // Les débits sont exprimés PAR CELLULE : il y avait auparavant trois à cinq
+      // instances par cellule, il n'y en a plus qu'une (voir _allocFlames), donc
+      // les coefficients sont remontés d'autant. Les plafonds, eux, ne bougent
+      // pas — c'est eux qui tiennent la facture d'un grand sinistre.
+      this.smokeCarry += dt * Math.min(nBurn * 0.9, 65);
       while (this.smokeCarry >= 1) {
         this.smokeCarry -= 1;
-        const f = this.flames[Math.floor(Math.random() * count)];
+        const f = this.flames[burn[Math.floor(Math.random() * nBurn)]];
         if (f.cell.wet > 0.5) continue; // une cellule noyée fume à peine
         // Brûlage dirigé : quasi pas de fumée, et jamais dense - juste de
         // rares volutes basses et fines (combustible léger, feu propre)
         if (f.cell.ctrl) {
           if (Math.random() < 0.88) continue;
-          this._spawnSmoke(f.x, f.y + f.s * 1.2, f.z, 0.5 + Math.random() * 0.3, 0.45, 0.45);
+          this._spawnSmoke(f.x, f.y + f.h * 0.7, f.z, 0.5 + Math.random() * 0.3, 0.45, 0.45);
           continue;
         }
-        // Grosses bouffées émises près de l'axe du foyer → colonne dense et unie
+        // Grosses bouffées émises à mi-hauteur du front, réparties sur la cellule
         this._spawnSmoke(
-          f.x + (Math.random() - 0.5) * 1.5, f.y + f.s * 1.4, f.z + (Math.random() - 0.5) * 1.5,
+          f.x + (Math.random() - 0.5) * CELL * 0.7, f.y + f.h * 0.55,
+          f.z + (Math.random() - 0.5) * CELL * 0.7,
           2.0 + Math.random() * 1.1,
         );
       }
       // Braises : quelques étincelles qui montent des flammes les plus vives
-      this.emberCarry += dt * Math.min(count * 0.14, 45);
+      this.emberCarry += dt * Math.min(nBurn * 0.55, 45);
       while (this.emberCarry >= 1) {
         this.emberCarry -= 1;
-        const f = this.flames[Math.floor(Math.random() * count)];
+        const f = this.flames[burn[Math.floor(Math.random() * nBurn)]];
         if (f.cell.wet > 0.3 || (f.cell.ctrl && Math.random() < 0.7)) continue;
-        this._spawnEmber(f.x, f.y + f.s * 1.8, f.z, f.s);
+        this._spawnEmber(f.x + (Math.random() - 0.5) * CELL * 0.7, f.y + f.h * 0.85,
+          f.z + (Math.random() - 0.5) * CELL * 0.7, f.h * 0.32);
       }
     }
   }

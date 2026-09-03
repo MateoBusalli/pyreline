@@ -301,6 +301,27 @@ gtao.output = GTAOPass.OUTPUT.Default;
 // 10 échantillons (au lieu de 16) : en low-poly flat-shadé, la différence est
 // invisible et la passe AO est la plus chère de la chaîne de rendu
 gtao.updateGtaoMaterial({ radius: 1.0, distanceExponent: 1.0, thickness: 1.0, scale: 1.0, samples: 10 });
+// LES VOLUMES SONT TENUS HORS DE L'AO, et ce n'est pas un détail de réglage.
+// La passe redessine toute la scène dans son propre tampon profondeur/normales
+// avec un matériau de SUBSTITUTION : elle ignore donc les shaders des volumes et
+// n'y voit que leur géométrie porteuse — de grands quads plats face caméra. Le
+// tampon se remplissait de rectangles flottants, et l'AO calculée dessus les
+// replaquait sur l'image : c'étaient les CARRÉS flous qu'on voyait apparaître
+// et disparaître selon l'angle, avec en prime des trous là où la profondeur
+// fantôme passait devant le décor. Un volume raymarché n'a de toute façon
+// aucune surface à occulter — sa place dans une AP d'espace écran est nulle.
+// La profondeur de champ, qui se sert du même tampon, y gagne autant.
+const gtaoRender = gtao.render.bind(gtao);
+gtao.render = (r, write, read, dt, mask) => {
+  const fl = fire.flameMesh.visible, sm = fire.smokeMesh.visible, em = fire.emberMesh.visible;
+  fire.flameMesh.visible = false;
+  fire.smokeMesh.visible = false;
+  fire.emberMesh.visible = false;
+  gtaoRender(r, write, read, dt, mask);
+  fire.flameMesh.visible = fl;
+  fire.smokeMesh.visible = sm;
+  fire.emberMesh.visible = em;
+};
 composer.addPass(gtao);
 
 const bloom = new UnrealBloomPass(
@@ -2284,7 +2305,7 @@ for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'ca
 }
 
 // Sonde de dev (console navigateur) : accès rapide aux systèmes pour tester
-window.__pyr = { fire, car, convoy, troops, escortTroops, brigade, rescue,
+window.__pyr = { fire, water, car, convoy, troops, escortTroops, brigade, rescue, camera, renderer, composer,
   igniteFront(d = 45) { const z = car.pos.z + d; for (let i = 0; i < 22; i++) fire.ignite(car.pos.x + (Math.random() - 0.5) * 30, z + (Math.random() - 0.5) * 30); },
   get command() { return commandMode; } };
 

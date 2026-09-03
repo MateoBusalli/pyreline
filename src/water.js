@@ -26,6 +26,25 @@ const MAX_FOAM = 900;
 export const BOMB_CARRY = 0.42;
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
+// ===== Ordre de dessin de l'eau =====
+// Rien de tout ça n'écrit dans le tampon de profondeur (ce sont des
+// translucides), donc l'ordre entre l'eau et le feu ne se décide QUE par
+// renderOrder. Or les gouttes et les flammes étaient toutes les deux à 2 : à
+// rang égal, three.js départage sur la distance de l'OBJET, et ces deux
+// maillages sont des InstancedMesh posés à l'origine de la scène — leur clé de
+// tri vaut donc exactement la même chose pour les deux, et c'est l'ordre
+// d'insertion dans la scène qui tranchait. En pratique le feu gagnait : le jet
+// de la lance et le largage du Canadair DISPARAISSAIENT derrière les flammes,
+// c'est-à-dire précisément au moment où le joueur a besoin de les voir.
+//
+// L'eau passe donc en 2.5 : après les flammes, avant la fumée. Le panache
+// continue de la masquer, ce qui est juste — il est immense et se dresse entre
+// l'œil et le foyer — mais plus aucune flamme ne peut recouvrir le jet.
+// Approximation assumée : le bout du jet qui retombe DERRIÈRE le front est lui
+// aussi dessiné par-dessus. Un jet est mince et il éteint ce qu'il touche ; le
+// voir en entier vaut mieux que de le perdre.
+const WATER_ORDER = 2.5;
+
 export class WaterSystem {
   constructor(scene) {
     // --- Gouttes : boules étirées le long de leur vitesse ---
@@ -43,7 +62,7 @@ export class WaterSystem {
     this.drops = new THREE.InstancedMesh(dropGeo, dropMat, MAX_DROPS);
     this.drops.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.drops.frustumCulled = false;
-    this.drops.renderOrder = 2;
+    this.drops.renderOrder = WATER_ORDER;
     this.drops.count = 0;
     scene.add(this.drops);
     this.dp = new Float32Array(MAX_DROPS * 3); // position
@@ -90,7 +109,7 @@ export class WaterSystem {
     this.chunks = new THREE.InstancedMesh(chunkGeo, chunkMat, MAX_CHUNKS);
     this.chunks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.chunks.frustumCulled = false;
-    this.chunks.renderOrder = 2;
+    this.chunks.renderOrder = WATER_ORDER;
     this.chunks.count = 0;
     scene.add(this.chunks);
     this.cp = new Float32Array(MAX_CHUNKS * 3);  // position

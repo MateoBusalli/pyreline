@@ -86,11 +86,19 @@ export function forestDensity(x, z) {
 // parcelles bavaient les unes dans les autres au lieu d'être des blocs nets.
 // Le blé occupe le CENTRE de la distribution, là où le bruit passe le plus de
 // temps : c'est ce qui lui donne la part dominante.
+// Seuils posés sur les QUANTILES MESURÉS de v (échantillonnage de 12 km de côté),
+// pas au jugé. Les précédents donnaient blé 29,5 % contre 14,1 % à la prairie :
+// le blé pesait deux fois une culture ordinaire, et comme il est doré, haut et
+// ondulant, il pesait encore plus à l'œil que sur le papier. Il garde le CENTRE
+// de la distribution — c'est ce qui lui donne des parcelles d'un seul tenant
+// plutôt que des rubans — mais sa bande est resserrée pour le ramener au rang
+// des autres. La surface récupérée va surtout à la prairie, la plus sacrifiée.
+// Parts visées : labour 20, semis 19, blé 18, avoine 19, prairie 24.
 const FIELD_BANDS = [
-  [0.26, 3],   // labour
-  [0.40, 1],   // jeunes semis
-  [0.63, 0],   // blé
-  [0.78, 4],   // avoine
+  [0.269, 3],  // labour
+  [0.413, 1],  // jeunes semis
+  [0.550, 0],  // blé
+  [0.703, 4],  // avoine
   [1.01, 2],   // prairie
 ];
 export function fieldPatch(x, z) {
@@ -1577,8 +1585,12 @@ const trunkMat = new THREE.MeshStandardMaterial({ color: '#7a5230', flatShading:
 const deadMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
 // Feuillage lissé + dégradé fondé sur l'orientation : faces vers le haut
 // éclaircies, dessous assombri → fausse GI douce, look moelleux.
-const leafMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
-leafMat.onBeforeCompile = (shader) => {
+// La recette est nommée : la basse végétation en dérive pour recevoir SA propre
+// consommation par le feu (voir makeLeafMat plus bas). Sans matériaux distincts,
+// donner une hauteur de fauche aux buissons la donnerait aussi aux houppiers,
+// qui sont dix fois plus hauts et perchés — leurs cimes s'écraseraient en
+// galettes dès que le sol s'embraserait sous eux.
+const LEAF_ON_COMPILE = (shader) => {
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', /* glsl */ `#include <common>
       attribute float aCanopy;
@@ -1623,6 +1635,21 @@ leafMat.onBeforeCompile = (shader) => {
                              diffuseColor.rgb * vec3(1.10, 1.04, 0.78),
                              fv * can * 0.30);`);
 };
+
+// tag : clé de cache de programme. Elle DOIT distinguer les variantes, sinon
+// three.js leur ferait partager une seule compilation (elles ont la même source
+// d'onBeforeCompile) et la première rendue imposerait sa hauteur de fauche aux
+// autres — c'est le piège déjà rencontré sur les matériaux de lames.
+function makeLeafMat(tag) {
+  const m = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
+  m.onBeforeCompile = LEAF_ON_COMPILE;
+  m.customProgramCacheKey = () => tag;
+  return m;
+}
+
+const leafMat = makeLeafMat('leaf');          // houppiers et pins : pas de fauche
+const bushMat = makeLeafMat('leaf|bush');     // buissons : ils brûlent, eux
+const sproutMat = makeLeafMat('leaf|sprout'); // jeunes pousses : idem
 const rockMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true });
 const baleMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: true, roughness: 0.9 });
 // Maisons : murs crépis mats, tuiles, menuiseries - teintés par instance
@@ -1795,10 +1822,30 @@ addFireGlow(terrainMat);
 // venait d'effacer. (L'herbe est masquée en vue tactique, elle n'y passe pas.)
 // (les clôtures partagent houseWoodMat ; lakeMat est traité à sa déclaration,
 // plus bas dans le fichier)
-for (const m of [trunkMat, deadMat, leafMat, rockMat, baleMat,
+for (const m of [trunkMat, deadMat, leafMat, bushMat, sproutMat, rockMat, baleMat,
                  houseWallMat, houseRoofMat, houseWoodMat, houseGlassMat]) {
   fadeAtEdge(m);
 }
+
+// --- LA VÉGÉTATION BASSE BRÛLE AVEC LE RESTE -------------------------------
+// Elle ne passait pas du tout par le champ de feu : ni incandescence, ni
+// carbonisation, ni fauche. Un buisson restait donc VERT au milieu du brasier
+// jusqu'à ce que son chunk soit rechargé — le noircissement par charify() ne
+// s'applique qu'à la construction. C'est le même défaut de famille que le blé
+// debout dans les flammes, sur des objets simplement plus petits.
+//
+// consumeH est pris sur la boîte englobante RÉELLE de la géométrie : la fauche
+// écrête `transformed.y`, donc en unités locales, avant la mise à l'échelle par
+// instance. Une valeur devinée raterait la touffe (rien ne se passe) ou
+// l'enterrerait d'un coup.
+const bbH = (geo) => { geo.computeBoundingBox(); return geo.boundingBox.max.y; };
+addFireGlow(bushMat, { consumeH: bbH(bushGeo) });
+addFireGlow(sproutMat, { consumeH: bbH(sproutGeo) });
+addFireGlow(baleMat, { consumeH: bbH(baleGeo) });   // de la paille sèche, rien de plus
+// Les houppiers, eux, reçoivent l'incandescence mais PAS la fauche : un arbre
+// qui torche s'embrase de haut en bas, il ne s'aplatit pas au sol. Sa cime
+// disparaît quand même — le chunk la retire à la reconstruction (voir cut()).
+addFireGlow(leafMat);
 
 // La piste, elle, reçoit le grain + un FONDU D'ALPHA vers ses bords : au lieu
 // d'imiter la couleur du terrain (toujours à côté - herbe, champs, brûlé…),
@@ -2617,7 +2664,11 @@ function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpa
   // trahissait le plus la « collection de flammes ». L'herbe du front devient
   // incandescente, et celle qui est juste devant chauffe avant d'être atteinte
   // (le champ déborde d'environ 3 m sur les cellules encore intactes).
-  addFireGlow(mat);
+  // consumeH : les lames sont MANGÉES par le feu (fauchées puis enfouies) au
+  // rythme du champ, au lieu d'être rasées d'un bloc à l'embrasement de la
+  // cellule. Le rasage réel n'intervient qu'à l'extinction, quand il n'y a plus
+  // rien à voir disparaître.
+  addFireGlow(mat, { consumeH: tuftH });
   return mat;
 }
 
@@ -3398,10 +3449,10 @@ function buildChunk(cx, cz) {
   addInstances(group, trunkGeo, trunkMat, trunks, true, veg);
   addInstances(group, pineGeo, leafMat, pinesLive, true, veg);
   addInstances(group, blobGeo, leafMat, blobsLive, true, veg);
-  addInstances(group, bushGeo, leafMat, bushesLive, false, veg);
+  addInstances(group, bushGeo, bushMat, bushesLive, false, veg);
   addInstances(group, rockGeo, rockMat, rocks, true);
   addInstances(group, baleGeo, baleMat, bales, true, veg);
-  addInstances(group, sproutGeo, leafMat, sproutsLive, false, veg);
+  addInstances(group, sproutGeo, sproutMat, sproutsLive, false, veg);
   addInstances(group, stumpGeo, deadMat, stumps, true, veg);
   addInstances(group, logGeo, deadMat, logs, true, veg);
   for (let vi = 0; vi < hByVar.length; vi++) {
@@ -3446,7 +3497,11 @@ export class ChunkManager {
   // noircie, herbe rasée. Les chunks non chargés récupéreront le même état à
   // la reconstruction via la source scorchAt - appelé par le feu à chaque
   // embrasement de cellule, le front laisse sa trace en temps réel.
-  scorch(x, z, r) {
+  // `raze` : rasage immédiat de l'herbe. Le feu le met à FALSE à l'embrasement
+  // et ne rase qu'à l'extinction de la cellule — entre les deux, les lames sont
+  // consumées progressivement par le shader (voir addFireGlow dans firefield.js).
+  // Rasées dès l'allumage, elles s'évanouissaient d'un bloc sous les flammes.
+  scorch(x, z, r, raze = true) {
     const r2 = r * r;
     const cx0 = Math.round((x - r) / CHUNK_SIZE), cx1 = Math.round((x + r) / CHUNK_SIZE);
     const cz0 = Math.round((z - r) / CHUNK_SIZE), cz1 = Math.round((z + r) / CHUNK_SIZE);
@@ -3494,7 +3549,7 @@ export class ChunkManager {
         }
       }
     }
-    this.razeGrass(x, z, r);
+    if (raze) this.razeGrass(x, z, r);
   }
 
   // Herbe rasée dans un rayon (feu ou tranchée) : matrice d'instance mise à
