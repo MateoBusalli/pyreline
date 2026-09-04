@@ -395,9 +395,19 @@ export class Hud {
     // VTP : ni lance ni torche, mais la porte coulissante (O).
     if (s.vehicle === 'pickup') {
       r.push(['Clic D (tenir)', 'torche : contre-feu']);
+    } else if (s.vehicle === 'van') {
+      r.push(['Clic D', s.troopsOut ? "rappeler les agents" : 'déployer les agents']);
+      if (s.troopsOut) {
+        r.push(['Maj + Clic G', 'déplacer les agents']);
+        r.push(['Clic D glissé', "désigner l'objectif"]);
+        r.push(['M', s.squadFiring ? 'cesser le feu' : 'ouvrir le feu']);
+      }
     } else if (s.vehicle === 'vtp') {
       r.push(['Clic D', s.troopsOut ? "rappeler l'équipe au sol" : "déployer l'équipe au sol"]);
-      if (s.troopsOut) r.push(['Clic D glissé', 'tracer la coupe-feu à creuser']);
+      if (s.troopsOut) {
+        r.push(['Maj + Clic G', "déplacer l'équipe"]);
+        r.push(['Clic D glissé', 'tracer la coupe-feu à creuser']);
+      }
     } else if (s.vehicle === 'ambu') {
       r.push(['Clic D', s.rescueOut ? "rappeler l'équipe de secours" : "déployer l'équipe (brancardiers)"]);
     } else {
@@ -405,7 +415,7 @@ export class Hud {
       // dans l'axe du regard, pas au curseur.
       r.push(['Clic D (tenir)', s.fps ? "viser dans l'axe du regard" : 'viser la lance']);
     }
-    if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp' && s.vehicle !== 'ambu') r.push(['Clic G', 'arroser']);
+    if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp' && s.vehicle !== 'van' && s.vehicle !== 'ambu') r.push(['Clic G', 'arroser']);
     // R fait « rappel » quand on tient A/E (montré sur le talkie) ; sinon il
     // remet le camion sur le chemin
     if (!(s.convoyActive && s.escortHeld)) r.push(['R', 'retour au chemin']);

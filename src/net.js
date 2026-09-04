@@ -98,7 +98,10 @@ function randomCode() {
 // jamais → aucune recompilation de shaders en pleine partie.
 
 // Codes de modèle des unités auxiliaires (bits 4-6 des flags, voir _sendAux)
-const MODEL_CODES = ['ccf', 'pickup', 'vtp', 'ambu'];
+// Codes INDEXÉS sur le réseau : on n'ajoute qu'À LA FIN, jamais au milieu —
+// un client d'une version antérieure décoderait sinon tous les véhicules de
+// travers.
+const MODEL_CODES = ['ccf', 'pickup', 'vtp', 'ambu', 'van'];
 const modelCode = (m) => Math.max(0, MODEL_CODES.indexOf(m));
 const codeModel = (c) => MODEL_CODES[c] || 'ccf';
 

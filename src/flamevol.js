@@ -120,45 +120,68 @@ void main() {
                   length(instanceMatrix[1].xyz),
                   length(instanceMatrix[2].xyz));
 
-  // Quad face caméra couvrant la SPHÈRE ENGLOBANTE de la boîte. Un quad taillé
-  // au plus juste serait vu de tranche en vue aérienne ; on accepte de couvrir
-  // large, les fragments qui manquent la boîte sont rejetés avant tout parcours.
+  // Quad face caméra taillé sur la SILHOUETTE EXACTE de la boîte.
+  //
+  // Il couvrait la sphère englobante, et c'était le premier poste de coût du
+  // brasier. Une boîte de 5 × 9,5 × 5 m a une sphère de 11,8 m de diamètre :
+  // le carré qui l'enferme fait 139 m² là où la silhouette réelle en couvre 47
+  // de flanc et 25 vue du dessus. Trois à cinq fois trop de fragments, chacun
+  // payant l'intersection rayon/boîte avant d'être rejeté — et comme le shader
+  // fait des discard et écrit gl_FragDepth, aucun rejet précoce ne vient les
+  // rattraper. Multiplié par le millier de boîtes d'un grand foyer, c'est
+  // l'essentiel du surdessin.
+  //
+  // On projette donc les HUIT COINS sur le plan du quad et on prend l'étendue
+  // max selon chaque axe. C'est exact, ça tient en huit produits scalaires au
+  // sommet, et le quad devient RECTANGULAIRE : une boîte deux fois plus haute
+  // que large ne paie plus le carré qui la circonscrit.
   float r = length(rad);
   vec3 toCam = cameraPosition - c;
   float dcam = length(toCam);
 
-  // TAILLE DU QUAD — le piège qui découpait des CARRÉS dans le volume. Le plan
-  // passe par le centre du volume, mais la silhouette d'une sphère vue à la
-  // distance d ne mesure PAS r sur ce plan : les rayons tangents divergent, et
-  // le disque apparent y vaut r·d/√(d²−r²). À d = 2r cela fait 1.15 r, à
-  // d = 1.3 r déjà 1.56 r. Un quad dimensionné à 1.06 r rognait donc le volume
-  // dès qu'on s'en approchait — et comme il rogne un QUAD, la coupe est droite :
-  // c'étaient les bords rectilignes qu'on voyait trancher les bouffées et les
-  // flammes de près. On prend la valeur exacte.
   float qd = dcam;
-  float halfE;
   vec3 f;
+  bool tight;
   if (dcam > r * 1.35) {
     f = toCam / dcam;
-    halfE = r * dcam * inversesqrt(dcam * dcam - r * r) * 1.03;
+    tight = true;
   } else {
-    // Trop près (ou dedans) : la tangente diverge. On ramène le plan devant
-    // l'œil et on l'étend à tout le cadre — le raymarch, lui, est calculé en
-    // MONDE, il ne change pas d'un iota. Le plan est pris perpendiculaire à
-    // l'AXE DE VUE et non face au centre de la boîte : celle-ci peut être sur le
-    // côté quand on la traverse, et un plan vu de biais ne couvre plus le cadre
-    // mais y laisse une simple trace oblique.
+    // Trop près (ou dedans) : des coins passent derrière le plan et la
+    // projection diverge. On ramène le plan devant l'œil et on l'étend à tout
+    // le cadre — le raymarch, lui, est calculé en MONDE, il ne change pas d'un
+    // iota. Le plan est pris perpendiculaire à l'AXE DE VUE et non face au
+    // centre de la boîte : celle-ci peut être sur le côté quand on la traverse,
+    // et un plan vu de biais ne couvre plus le cadre mais y laisse une simple
+    // trace oblique.
     f = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
     qd = max(dcam, 0.5);
-    float tx = 1.0 / projectionMatrix[0][0];
-    float ty = 1.0 / projectionMatrix[1][1];
-    halfE = qd * sqrt(tx * tx + ty * ty) * 1.08;
+    tight = false;
   }
   vec3 upRef = abs(f.y) > 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
   vec3 rt = normalize(cross(upRef, f));
   vec3 up = cross(f, rt);
   vec3 qc = cameraPosition - f * qd;
-  vec3 wp = qc + (position.x * rt + position.y * up) * (halfE * 2.0);
+
+  vec2 half2;
+  if (tight) {
+    vec3 fwd = -f;               // de l'œil vers la boîte
+    half2 = vec2(0.0);
+    for (int i = 0; i < 8; i++) {
+      vec3 sgn = vec3(float((i & 1) * 2 - 1), float(((i >> 1) & 1) * 2 - 1), float(((i >> 2) & 1) * 2 - 1));
+      vec3 d = c + rad * sgn - cameraPosition;
+      // Facteur de perspective du coin ramené sur le plan du quad. Les termes
+      // en fwd s'annulent (rt et up lui sont orthogonaux), il ne reste que la
+      // projection latérale mise à l'échelle.
+      float k = qd / max(dot(d, fwd), 1e-3);
+      half2 = max(half2, abs(vec2(dot(d, rt), dot(d, up))) * k);
+    }
+    half2 *= 1.02;               // marge de sécurité contre l'arrondi
+  } else {
+    float tx = 1.0 / projectionMatrix[0][0];
+    float ty = 1.0 / projectionMatrix[1][1];
+    half2 = vec2(qd * sqrt(tx * tx + ty * ty) * 1.08);
+  }
+  vec3 wp = qc + position.x * rt * (half2.x * 2.0) + position.y * up * (half2.y * 2.0);
 
   vCenter = c;
   vRad = rad;

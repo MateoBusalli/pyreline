@@ -13,10 +13,13 @@ import { Firefighter, HOSE_LEN } from './onfoot.js';
 import { Canadair, DropMarker, LakeScooper } from './canadair.js';
 import { TrackSystem, DustSystem } from './tracks.js';
 import { FireSystem } from './fire.js';
+import { flameVolU } from './flamevol.js';
+import { smokeVolU } from './smokevol.js';
 import { Brigade } from './brigade.js';
 import { Hud } from './hud.js';
-import { settings, SettingsUI, persist } from './settings.js';
-import { VehicleWheel } from './wheelmenu.js';
+import { settings, SettingsUI, persist, VEHICLE_IDS } from './settings.js';
+import { VehicleWheel, sectorsForVehicles } from './wheelmenu.js';
+import { SectorMarker } from './sectormark.js';
 import { Gps } from './gps.js';
 import { TroopSquad } from './troops.js';
 import { RescueSystem } from './rescue.js';
@@ -311,16 +314,28 @@ gtao.updateGtaoMaterial({ radius: 1.0, distanceExponent: 1.0, thickness: 1.0, sc
 // fantôme passait devant le décor. Un volume raymarché n'a de toute façon
 // aucune surface à occulter — sa place dans une AP d'espace écran est nulle.
 // La profondeur de champ, qui se sert du même tampon, y gagne autant.
+//
+// LA VÉGÉTATION EN SORT AUSSI, et c'est le plus gros poste de la scène. Mesuré :
+// la passe DOUBLE la géométrie de la frame — 894 draws et 2,40 M triangles pour
+// le rendu, 1775 et 4,81 M une fois l'AO comptée. Elle redessine tout une
+// seconde fois juste pour remplir un tampon profondeur/normales. Or des brins
+// d'herbe n'occultent rien de significatif : ils sont fins, ils bougent, et
+// l'ombrage de contact qu'on veut vient du SOL et des objets posés dessus. Les
+// retirer de la passe fait tomber la frame à 3,54 M de triangles, soit 26 % de
+// moins, sans changer l'image.
 const gtaoRender = gtao.render.bind(gtao);
+const gtaoHidden = [];   // tampon réutilisé : zéro allocation par frame
 gtao.render = (r, write, read, dt, mask) => {
-  const fl = fire.flameMesh.visible, sm = fire.smokeMesh.visible, em = fire.emberMesh.visible;
-  fire.flameMesh.visible = false;
-  fire.smokeMesh.visible = false;
-  fire.emberMesh.visible = false;
+  gtaoHidden.length = 0;
+  // On ne masque que ce qui était VISIBLE, et on ne restaure que ça : en vue
+  // tactique l'herbe est déjà cachée, la remettre visible la ferait réapparaître.
+  const stash = (m) => { if (m && m.visible) { m.visible = false; gtaoHidden.push(m); } };
+  stash(fire.flameMesh);
+  stash(fire.smokeMesh);
+  stash(fire.emberMesh);
+  for (const pair of terrain.grass.values()) for (const m of pair) stash(m);
   gtaoRender(r, write, read, dt, mask);
-  fire.flameMesh.visible = fl;
-  fire.smokeMesh.visible = sm;
-  fire.emberMesh.visible = em;
+  for (const m of gtaoHidden) m.visible = true;
 };
 composer.addPass(gtao);
 
@@ -441,6 +456,38 @@ const dofPass = new ShaderPass(dofShader);
 dofPass.enabled = false; // piloté par le réglage + la vue (voir updateGtaoMode / boucle)
 composer.insertPass(dofPass, 3); // après le bloom, avant l'étalonnage
 
+// ŒUF DE PÂQUES : le van banalisé n'existe QUE s'il est déverrouillé. On
+// reconstruit la roue sur la liste réellement disponible, et on rapatrie tout le
+// monde sur un engin légitime s'il vient d'être reverrouillé — sinon le joueur
+// resterait au volant d'un véhicule absent de la roue, sans moyen d'en sortir.
+function applyVanUnlocked() {
+  const ids = VEHICLE_IDS();
+  vehicleWheel.setSectors(sectorsForVehicles(ids));
+  if (!ids.includes(car.model)) {
+    if (troops.deployed) troops.instantBoard();
+    car.setModel('ccf');
+    settings.vehicle = 'ccf';
+  }
+  const comp = convoy.models.map((m) => (ids.includes(m) ? m : 'ccf'));
+  if (comp.some((m, i) => m !== convoy.models[i])) {
+    convoy.setComposition(comp);
+    settings.convoyComp = comp.slice();
+  }
+  persist();
+}
+
+// QUALITÉ DES VOLUMES. Le feu et la fumée sont raymarchés : leur coût vaut le
+// nombre de pas MULTIPLIÉ par la surface qu'ils couvrent à l'écran, et un grand
+// foyer en couvre beaucoup. C'est donc le premier levier quand la carte peine —
+// bien avant les ombres ou l'AO. On n'y touche qu'à deux nombres : la longueur
+// du pas du mur de feu (en mètres) et le nombre de pas d'une bouffée.
+function applyFireQuality() {
+  const q = Math.max(0.4, Math.min(1, (settings.fireQuality || 100) / 100));
+  flameVolU.uStepM.value = 1.7 - 0.85 * q;      // 0,85 m à fond, 1,36 m au plus bas
+  smokeVolU.uSteps.value = Math.round(6 + 4 * q); // 10 pas à fond, 8 au plus bas
+}
+applyFireQuality();
+
 // La profondeur de champ a besoin de la profondeur du GTAO. Le GTAO doit donc
 // tourner dès que l'AO OU la DOF est active ; si l'AO est coupée mais la DOF
 // active, on le met en passthrough (OUTPUT.Diffuse) : il calcule le gbuffer sans
@@ -484,6 +531,9 @@ const heli = new Helicopter(scene);     // hélico bombardier d'eau (outil 3)
 const lightning = new LightningSystem(scene); // foudre de l'outil 4
 const paint = new PaintZone(scene);     // zone peinte de l'outil 3
 const dropMarker = new DropMarker(scene);
+// Désignation d'objectif de l'équipe tactique : un marqueur à elle, qui ne
+// dit pas la même chose que le couloir de largage (voir sectormark.js).
+const sectorMarker = new SectorMarker(scene);
 const tracks = new TrackSystem(scene);
 const dust = new DustSystem(scene);
 // Sound design procédural : tout est synthétisé (aucun fichier audio). Le
@@ -494,11 +544,25 @@ audio.attachWater(water);
 // Équipe au sol du VTP : débarque/rembarque au clic droit (voir troops.js)
 const troops = new TroopSquad(scene);
 troops.onPoof = (x, z) => dust.burst(x, z, 0.6, 7, 0.45); // petit pouf à leur échelle
+// Détonations de l'équipe tactique : le hook porte la position MONDE du canon,
+// donc le son est spatialisé sur l'agent qui tire, pas sur le van.
+troops.onShot = (x, y, z) => audio.gunshot({ x, y, z });
 // Équipes au sol des ESCORTES : une par renfort, utilisée quand ce renfort est
 // un VTP. Le clic droit du joueur débarque/rembarque toute l'unité d'un coup
 // (voir escortTroopsToggle), et chaque équipe creuse sa propre tranchée.
 const escortTroops = [new TroopSquad(scene), new TroopSquad(scene)];
-for (const sq of escortTroops) sq.onPoof = troops.onPoof;
+for (const sq of escortTroops) { sq.onPoof = troops.onPoof; sq.onShot = troops.onShot; }
+// COUVERTS pour l'équipe tactique : le décor solide du coin (maisons, troncs,
+// rochers — terrain.forEachColliderNear les tient déjà pour les collisions) plus
+// les véhicules de l'unité, qui sont les meilleurs abris du terrain et les seuls
+// que le joueur peut placer lui-même.
+const coverNear = (x, z, cb) => {
+  terrain.forEachColliderNear(x, z, cb);
+  cb({ x: car.pos.x, z: car.pos.z, r: 1.7 });
+  if (convoy.active) for (const t of convoy.trucks) cb({ x: t.pos.x, z: t.pos.z, r: 1.7 });
+};
+troops.coverProvider = coverNear;
+for (const sq of escortTroops) sq.coverProvider = coverNear;
 
 // Débarque / rembarque les équipes des escortes d'un MODÈLE donné, calées sur
 // l'état voulu. `squadOf(i)` renvoie l'escouade du renfort i.
@@ -512,6 +576,54 @@ function escortSquadsToggle(model, squadOf, out) {
   });
 }
 const escortTroopsToggle = (out) => escortSquadsToggle('vtp', (i) => escortTroops[i], out);
+const escortVansToggle = (out) => escortSquadsToggle('van', (i) => escortTroops[i], out);
+// Toute l'unité descend avec le chef, quel que soit le fourgon : trois VTP
+// creusent la même coupure, trois vans forment la même colonne d'assaut.
+const escortUnitToggle = (model, out) => {
+  if (model === 'vtp') escortTroopsToggle(out);
+  else if (model === 'van') escortVansToggle(out);
+};
+
+// --- ORDRES D'UNITÉ ---------------------------------------------------------
+// Les trois équipes (celle du joueur + celles des deux renforts du même modèle)
+// n'en font qu'UNE sur le terrain : une seule colonne à la marche, une seule
+// ligne au tir. Pour ça il leur faut un centre commun et des PLACES numérotées
+// d'un bout à l'autre de l'unité — chaque équipe reçoit sa tranche (slot0) et
+// l'effectif total, sinon chacune reformerait sa propre petite colonne dans son
+// coin.
+function unitSquads() {
+  const list = [];
+  if (troops.deployed) list.push(troops);
+  if (convoy.active) {
+    convoy.trucks.forEach((t, i) => {
+      const sq = escortTroops[i];
+      if (sq && sq.deployed && t.model === car.model) list.push(sq);
+    });
+  }
+  return list;
+}
+
+const unitC = new THREE.Vector3();
+function unitOrder(fn) {
+  const sq = unitSquads();
+  if (!sq.length) return false;
+  let total = 0, sx = 0, sz = 0, n = 0;
+  for (const s of sq) {
+    total += s.deployedCount();
+    for (const t of s.troopers) {
+      if (!s._afoot(t)) continue;
+      sx += t.g.position.x; sz += t.g.position.z; n++;
+    }
+  }
+  if (!n) return false;
+  unitC.set(sx / n, 0, sz / n);
+  let slot = 0, ok = false;
+  for (const s of sq) {
+    if (fn(s, { cx: unitC.x, cz: unitC.z, slot0: slot, total })) ok = true;
+    slot += s.deployedCount();
+  }
+  return ok;
+}
 const escortRescueToggle = (out) => escortSquadsToggle('ambu', (i) => rescue.squadFor(i), out);
 
 // Secours (ambulance) : victimes dans les villages menacés par le feu + poste
@@ -751,6 +863,18 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   // F3 : compteur de performances (et on bloque la recherche du navigateur)
+  // M : ordre de tir de l'équipe tactique. Toutes les touches de la main
+  // gauche sont déjà prises (ZQSD + A E R T F G V B C X W) ; M est libre et
+  // reste accessible sans lâcher la souris.
+  if (e.code === 'KeyM') {
+    const st = troops.toggleFire();
+    // Les renforts ouvrent le feu avec le chef, pas chacun dans son coin
+    for (const s of unitSquads()) if (s !== troops) s.firing = (st === true);
+    if (st !== null) {
+      audio.radio();
+      hud.radioMessage(st ? 'Ouvrez le feu !' : 'Cessez le feu');
+    }
+  }
   if (e.code === 'F3') {
     e.preventDefault();
     if (!e.repeat) perf.toggle();
@@ -846,9 +970,9 @@ window.addEventListener('keydown', (e) => {
           hud.radioMessage('Lance en main, tuyau déroulé - clic gauche pour arroser');
           break;
         case 'squad':
-          if (car.model === 'vtp') {
+          if (car.model === 'vtp' || car.model === 'van') {
             const st = troops.toggle(car);
-            escortTroopsToggle(st === 'out');
+            escortUnitToggle(car.model, st === 'out');
             audio.radio();
             hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
           } else {
@@ -1167,6 +1291,7 @@ function rtsOrderSmart(p) {
 // Annule l'action gauche en cours (tracé Canadair / peinture hélico)
 function cancelCmdAction() {
   if (drawingDrop) { drawingDrop = false; dropMarker.hide(); }
+  sectorMarker.hide();
   if (painting) { painting = false; paint.clear(); }
 }
 
@@ -1364,7 +1489,7 @@ canvas.addEventListener('mousedown', (e) => {
     // VTP : clic droit BREF = débarque/rappelle l'équipe ; clic droit GLISSÉ
     // (équipe déjà au sol) = trace la ligne de coupe-feu à creuser. On arme
     // ici, la distinction tap/glissé se fait au relâchement (voir mouseup).
-    if (car.model === 'vtp') {
+    if (car.model === 'vtp' || car.model === 'van') {
       vtpRightDown = true;
       vtpDragged = false;
       if (troops.deployed && raymarchCursor(trenchA)) trenchB.copy(trenchA);
@@ -1383,7 +1508,17 @@ canvas.addEventListener('mousedown', (e) => {
       idleTime = 0;
     }
   } else if (e.button === 0 && !foot.out) {
-    if (aiming) firing = true;
+    // MAJ + clic gauche : ordre de déplacement à l'équipe au sol. Le modificateur
+    // est indispensable — le clic gauche nu fait tourner la caméra, et toutes
+    // les touches de la main gauche sont déjà prises par la conduite et la radio.
+    if (e.shiftKey && troops.deployed && (car.model === 'vtp' || car.model === 'van')
+        && raymarchCursor(orderPt)) {
+      if (unitOrder((s, ctx) => s.moveTo(orderPt.x, orderPt.z, ctx))) {
+        audio.radio();
+        hud.radioMessage(troops.outfit === 'tactique'
+          ? 'En progression sur ce point' : 'On se déplace là-bas');
+      }
+    } else if (aiming) firing = true;
     else { dragging = true; idleTime = 0; }
   }
 });
@@ -1410,7 +1545,7 @@ window.addEventListener('mouseup', (e) => {
         drawingDrop = false;
         const len = Math.hypot(dropB.x - dropA.x, dropB.z - dropA.z);
         if (len >= 18 && orderStrike(dropA, dropB, true)) dropOrdered = true;
-        else dropMarker.hide(); // ligne trop courte : annulé
+        else { dropMarker.hide(); sectorMarker.hide(); } // ligne trop courte : annulé
       }
       // Fin de peinture : l'hélico part arroser le tracé
       if (painting) {
@@ -1425,16 +1560,26 @@ window.addEventListener('mouseup', (e) => {
     if (vtpRightDown) {
       vtpRightDown = false;
       dropMarker.hide();
+      sectorMarker.hide();
       if (vtpDragged && troops.deployed) {
         const len = Math.hypot(trenchB.x - trenchA.x, trenchB.z - trenchA.z);
-        if (len >= 10 && troops.setPlanLine(trenchA.x, trenchA.z, trenchB.x, trenchB.z, fire)) {
+        if (troops.outfit === 'tactique') {
+          // Van banalisé : le même geste ne trace pas une coupure, il DÉSIGNE
+          // une zone. Toute l'unité s'y met en joue et attend l'ordre de tir.
+          // C'est le point de RELÂCHEMENT qui fait l'objectif : on désigne un
+          // endroit, pas un couloir. Le glissé ne sert qu'à viser sans se
+          // heurter au clic droit bref, qui débarque et rembarque l'équipe.
+          if (unitOrder((s, ctx) => s.setEngagePoint(trenchB.x, trenchB.z, ctx))) {
+            audio.radio();
+            hud.radioMessage('Zone couverte, en joue - M pour ouvrir le feu');
+          }
+        } else if (len >= 10 && troops.setPlanLine(trenchA.x, trenchA.z, trenchB.x, trenchB.z, fire)) {
           audio.radio();
           hud.radioMessage('Reçu, on creuse la coupure sur cette ligne');
         }
       } else {
         const st = troops.toggle(car);
-        // Toute l'unité descend : les escortes en VTP débarquent aussi la leur
-        escortTroopsToggle(st === 'out');
+        escortUnitToggle(car.model, st === 'out');
         audio.radio();
         hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
       }
@@ -1457,7 +1602,10 @@ window.addEventListener('mousemove', (e) => {
     const len = Math.hypot(dx, dz);
     if (len > 3) vtpDragged = true; // au-delà de 3 m : c'est un tracé, pas un tap
     if (len > 80) { trenchB.x = trenchA.x + dx / len * 80; trenchB.z = trenchA.z + dz / len * 80; }
-    if (vtpDragged) dropMarker.show(trenchA, trenchB, worldTime, 3);
+    if (vtpDragged) {
+      if (troops.outfit === 'tactique') sectorMarker.show(trenchB);
+      else dropMarker.show(trenchA, trenchB, worldTime, 3);
+    }
   }
   if (panning) {
     // « Attrape le monde » : le terrain suit le curseur, à l'échelle du zoom
@@ -2006,6 +2154,7 @@ function updateHUD(dt) {
   hudState.aiming = aiming;
   hudState.vehicle = car.model; // le pick-up affiche torche au lieu de lance
   hudState.troopsOut = troops.deployed; // libellé du clic droit du VTP
+  hudState.squadFiring = troops.firing;  // bascule du libellé de la touche M
   hudState.rescueOut = rescue.deployed; // libellé du clic droit de l'ambulance
   hudState.aboard = rescue.aboard;      // victimes à bord (ligne Secours)
   hudState.capacity = rescue.capacity;
@@ -2218,6 +2367,8 @@ function applySetting(key) {
       composerTarget.samples = settings.msaa ? 4 : 0;
       composerTarget.dispose(); // le framebuffer se recrée avec le bon échantillonnage
       break;
+    case 'fireQuality': applyFireQuality(); break;
+    case 'vanUnlocked': applyVanUnlocked(); break;
     case 'spawnBiome': respawnBiome(settings.spawnBiome); break;
     case 'volMaster':
     case 'volSfx':
@@ -2244,7 +2395,7 @@ function respawnBiome(b) {
 }
 
 const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; audio.setPaused(p); });
-for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeComp', 'convoyComp', 'renderScale', 'ao', 'dof', 'chromatic', 'shadowHigh', 'msaa', 'volMaster']) applySetting(k);
+for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeComp', 'convoyComp', 'renderScale', 'ao', 'dof', 'chromatic', 'shadowHigh', 'msaa', 'volMaster', 'vanUnlocked']) applySetting(k);
 
 // --- Chauffe complète au lancement (anti-freeze, comme l'écran
 // « compilation des shaders » des vrais jeux) ---
@@ -2280,7 +2431,7 @@ for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'ca
   // TOUS les modèles - sinon le premier changement d'une escorte reconstruit
   // un camion entier en pleine partie (gros freeze). Les escortes passent
   // toutes au même modèle à chaque étape : une seule frame les uploade toutes.
-  for (const m of ['ccf', 'pickup', 'vtp', 'ambu']) {
+  for (const m of ['ccf', 'pickup', 'vtp', 'van', 'ambu']) {
     car.setModel(m);
     for (const t of convoy.pool) t.setModel(m);
     if (car.torchFx) car.torchFx.group.visible = true; // flamme uploadée aussi
@@ -2305,7 +2456,16 @@ for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'ca
 }
 
 // Sonde de dev (console navigateur) : accès rapide aux systèmes pour tester
-window.__pyr = { fire, water, car, convoy, troops, escortTroops, brigade, rescue, camera, renderer, composer,
+// EMPREINTE DE BUILD. Deux rechargements qui donnent deux versions du jeu, ça
+// ne se discute pas : ça se lit. `import.meta.url` porte le nom du module
+// RÉELLEMENT exécuté — `main.js` en dev, `index-<hash>.js` une fois construit —
+// donc cette seule ligne dit sans ambiguïté quel code tourne dans l'onglet.
+// Affichée au démarrage et gardée sur la sonde : plus besoin de fouiller
+// l'onglet Réseau pour savoir si la page est périmée.
+const BUILD_ID = `${import.meta.env.MODE} · ${import.meta.url.split('/').pop().split('?')[0]}`;
+console.info('%c[pyreline] build : ' + BUILD_ID, 'color:#d81f27;font-weight:bold');
+
+window.__pyr = { fire, water, car, convoy, troops, escortTroops, brigade, rescue, camera, renderer, composer, sectorMarker, settings, applySetting, vehicleWheel, build: BUILD_ID,
   igniteFront(d = 45) { const z = car.pos.z + d; for (let i = 0; i < 22; i++) fire.ignite(car.pos.x + (Math.random() - 0.5) * 30, z + (Math.random() - 0.5) * 30); },
   get command() { return commandMode; } };
 
@@ -2361,9 +2521,12 @@ function loop() {
       const t = convoy.trucks[i];
       const vtpSq = escortTroops[i];
       const ambuSq = rescue.squads[i + 1];
-      const onVtp = !!t && t.model === 'vtp' && convoy.active;
+      const onVtp = !!t && (t.model === 'vtp' || t.model === 'van') && convoy.active;
       const onAmbu = !!t && t.model === 'ambu' && convoy.active;
       if (onVtp) {
+        // La tenue de l'escorte suit SON fourgon : agents en van, sapeurs en
+        // VTP. Sans ça une escorte banalisée débarquait des pompiers à la pelle.
+        vtpSq.setOutfit(t.model === 'van' ? 'tactique' : 'feu');
         vtpSq.update(dt, fire, t);
         t.doorOpen = vtpSq.doorOpen();
       } else if (vtpSq.deployed) {
@@ -2379,7 +2542,13 @@ function loop() {
       }
     }
     // Porte coulissante asservie à l'équipe : ouverte dès qu'elle est dehors
-    if (car.model === 'vtp') car.doorOpen = troops.doorOpen();
+    if (car.model === 'vtp' || car.model === 'van') {
+      car.doorOpen = troops.doorOpen();
+      // Le van banalisé débarque des agents d'unité spéciale, pas des sapeurs.
+      // setOutfit ne fait rien si la tenue est déjà la bonne ou si l'équipe
+      // est dehors : l'appeler à chaque frame ne coûte qu'une comparaison.
+      troops.setOutfit(car.model === 'van' ? 'tactique' : 'feu');
+    }
     // Battants arrière de l'ambulance asservis à l'équipe de secours
     if (car.model === 'ambu') car.doorOpen = rescue.doorOpen();
     fire.travel = distance;

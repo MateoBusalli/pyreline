@@ -30,6 +30,13 @@ const VEHICLE_DEFS = {
       ['wheel', -10, 8], ['wheel', 10, 8],
     ],
   },
+  van: {
+    name: 'Van', desc: 'Banalisé',
+    icon: [
+      ['path', 'M-14 8 V0 L-9 -7 H12 Q15 -7 15 -4 V8 Z'], // fourgon court
+      ['wheel', -8, 8], ['wheel', 9, 8],
+    ],
+  },
   ambu: {
     name: 'Ambulance', desc: 'Secours',
     icon: [
@@ -40,21 +47,21 @@ const VEHICLE_DEFS = {
   },
 };
 
-// Répartition des secteurs (degrés, 0 = droite, sens horaire écran) :
-// CCF en haut, puis pick-up / VTP / ambulance en croix
-const ANGLES = [-90, 0, 90, 180];
-
-// Compose la liste de secteurs à partir d'une liste d'identifiants
-function sectorsForVehicles(ids) {
-  return ids.map((id, i) => ({ id, angle: ANGLES[i], ...VEHICLE_DEFS[id] }));
+// Répartition des secteurs (degrés, 0 = droite, sens horaire écran) : le
+// premier véhicule en HAUT, les suivants à intervalle régulier. La roue se
+// répartit donc toute seule selon le NOMBRE de véhicules — elle était figée sur
+// quatre quartiers, le van banalisé en fait cinq.
+export function sectorsForVehicles(ids) {
+  const step = 360 / ids.length;
+  return ids.map((id, i) => ({ id, angle: -90 + i * step, ...VEHICLE_DEFS[id] }));
 }
 
-const DEFAULT_SECTORS = sectorsForVehicles(['ccf', 'pickup', 'vtp', 'ambu']);
+const DEFAULT_SECTORS = sectorsForVehicles(['ccf', 'pickup', 'vtp', 'van', 'ambu']);
 
 const C = 180;        // centre du SVG (viewBox 360×360)
 const R0 = 62;        // rayon intérieur (trou central)
 const R1 = 158;       // rayon extérieur
-const HALF = 42;      // demi-ouverture d'un secteur (90° - marge)
+const GAP = 3;        // marge entre deux secteurs, en degrés
 const DEAD = 40;      // zone morte souris autour du centre (px écran)
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -93,6 +100,9 @@ export class VehicleWheel {
   // de mode de jeu (chaque mode a sa propre flotte)
   setSectors(sectors) {
     this.sectors = sectors;
+    // Demi-pas EXACT : il sert au découpage visuel (moins la marge) et au
+    // test de survol (sans marge, pour qu'aucune direction ne soit morte).
+    this._half = 180 / sectors.length;
     const svg = this._svg;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     this._groups = {};
@@ -102,7 +112,7 @@ export class VehicleWheel {
       g.setAttribute('class', 'vw-sector');
       const bg = document.createElementNS(NS, 'path');
       bg.setAttribute('class', 'vw-bg');
-      bg.setAttribute('d', sectorPath(s.angle - HALF, s.angle + HALF));
+      bg.setAttribute('d', sectorPath(s.angle - this._half + GAP, s.angle + this._half - GAP));
       g.appendChild(bg);
       // Icône + libellés posés au milieu de l'anneau
       const [ix, iy] = pt(112, s.angle);
@@ -188,7 +198,7 @@ export class VehicleWheel {
     const a = (Math.atan2(dy, dx) * 180) / Math.PI;
     for (const s of this.sectors) {
       const d = ((a - s.angle + 540) % 360) - 180;
-      if (Math.abs(d) <= 45) {
+      if (Math.abs(d) <= this._half) {
         if (this.hovered !== s.id) {
           this.hovered = s.id;
           this._paint();

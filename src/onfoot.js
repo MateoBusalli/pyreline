@@ -408,7 +408,7 @@ export class Firefighter {
   }
 
   nearSquadDoor(car) {
-    if (car.model !== 'vtp' && car.model !== 'ambu') return false;
+    if (car.model !== 'vtp' && car.model !== 'van' && car.model !== 'ambu') return false;
     this.squadDoor(car, this._v);
     return Math.hypot(this._v.x - this.pos.x, this._v.z - this.pos.z) < 3.6;
   }

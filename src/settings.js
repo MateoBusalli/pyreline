@@ -30,6 +30,16 @@ export const settings = {
   chromatic: true,      // aberration chromatique (frange de lentille aux bords)
   shadowHigh: true,     // ombres 2048² (sinon 1024²)
   msaa: true,           // anticrénelage MSAA 4× (sinon aucun)
+  // Finesse du pas des VOLUMES raymarchés (feu, fumée). C'est le poste le
+  // plus cher de la scène dès qu'un grand foyer remplit l'écran : le coût y
+  // est en pas × surface écran, donc baisser ce curseur se sent tout de
+  // suite. À 60 % le grain du front se voit un peu plus, rien d'autre.
+  fireQuality: 100,     // qualité des volumes de feu et de fumée (%)
+  // ŒUF DE PÂQUES. Le van banalisé et son groupe d'intervention n'ont rien à
+  // faire dans une caserne de pompiers : ils restent verrouillés par défaut et
+  // n'apparaissent NULLE PART tant qu'on ne les a pas activés — ni dans la roue
+  // de véhicule, ni dans la composition de l'unité.
+  vanUnlocked: false,
 };
 
 // Réglages persistés en cache navigateur : rechargés au boot, écrits à chaque
@@ -62,12 +72,22 @@ settings.brigadeComp = settings.brigadeComp
 if (settings.brigadeComp.length === 0) settings.brigadeComp = ['ccf'];
 // Escortes de l'unité : exactement 2 modèles valides
 {
-  const ok = ['ccf', 'pickup', 'vtp', 'ambu'];
+  // 'van' n'est admis que déverrouillé : un vieux cache ne doit pas pouvoir
+  // faire réapparaître l'œuf de Pâques tout seul.
+  const ok = settings.vanUnlocked ? ['ccf', 'pickup', 'vtp', 'van', 'ambu'] : ['ccf', 'pickup', 'vtp', 'ambu'];
   const c = Array.isArray(settings.convoyComp) ? settings.convoyComp : [];
   settings.convoyComp = [0, 1].map((i) => (ok.includes(c[i]) ? c[i] : 'ccf'));
 }
 // Garde-fou : un vieux cache ne peut pas injecter un modèle de véhicule inconnu
-if (!['ccf', 'pickup', 'vtp', 'ambu'].includes(settings.vehicle)) settings.vehicle = 'ccf';
+if (!VEHICLE_IDS().includes(settings.vehicle)) settings.vehicle = 'ccf';
+
+// Liste des véhicules RÉELLEMENT disponibles. Un seul endroit décide, et la
+// roue comme les gardes-fous de cache s'y réfèrent.
+export function VEHICLE_IDS() {
+  return settings.vanUnlocked
+    ? ['ccf', 'pickup', 'vtp', 'van', 'ambu']
+    : ['ccf', 'pickup', 'vtp', 'ambu'];
+}
 
 // Exportée : la roue de véhicule (Tab) persiste aussi son choix
 export function persist() {
@@ -192,6 +212,7 @@ export class SettingsUI {
     tGame.appendChild(this._toggle('Largages Canadair auto', 'autoCanadair'));
     tGame.appendChild(this._range('Rechargement Canadair', 'canadairCd', 5, 90, 5, (v) => `${v} s`));
     tGame.appendChild(this._range('Rechargement hélico', 'heliCd', 5, 60, 1, (v) => `${v} s`));
+    tGame.appendChild(this._toggle('Unité spéciale (van banalisé)', 'vanUnlocked'));
 
     this._buildBrigade(tBrigade);
 
@@ -201,6 +222,7 @@ export class SettingsUI {
     tGfx.appendChild(this._toggle('Aberration chromatique', 'chromatic'));
     tGfx.appendChild(this._toggle('Ombres nettes', 'shadowHigh'));
     tGfx.appendChild(this._toggle('Anticrénelage (MSAA)', 'msaa'));
+    tGfx.appendChild(this._range('Qualité du feu', 'fireQuality', 40, 100, 10, (v) => `${v} %`));
     tGfx.appendChild(this._toggle("Afficher l'herbe", 'grass'));
     tGfx.appendChild(this._toggle('Afficher le blé', 'wheat'));
 

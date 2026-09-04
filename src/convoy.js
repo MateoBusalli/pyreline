@@ -126,7 +126,9 @@ export class Convoy {
   // Composition des escortes (2 modèles). Appliquée à chaud si le convoi est
   // déployé. Persistée par main.js (settings.convoyComp).
   setComposition(list) {
-    const valid = ['ccf', 'pickup', 'vtp', 'ambu'];
+    // 'van' reste admis ici : c'est main.js qui décide de sa disponibilité
+    // (œuf de Pâques, voir applyVanUnlocked) et qui rapatrie les escortes.
+    const valid = ['ccf', 'pickup', 'vtp', 'van', 'ambu'];
     for (let i = 0; i < this.desiredCount; i++) {
       const m = list && valid.includes(list[i]) ? list[i] : 'ccf';
       this.models[i] = m;
@@ -305,7 +307,7 @@ export class Convoy {
       // lutte : elle se contente de suivre.)
       if (t.aiAuto && this.fire) {
         if (t.model === 'pickup') input = aiTorchStep(t, this.fire, dt);
-        else if (t.model === 'vtp') input = aiTrenchStep(t, this.fire, dt);
+        else if (t.model === 'vtp' || t.model === 'van') input = aiTrenchStep(t, this.fire, dt);
         else if (t.cannon) input = firefightStep(t, this.fire, leader.pos, 70);
       }
       if (input) {
