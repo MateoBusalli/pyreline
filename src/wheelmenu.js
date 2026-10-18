@@ -30,13 +30,6 @@ const VEHICLE_DEFS = {
       ['wheel', -10, 8], ['wheel', 10, 8],
     ],
   },
-  van: {
-    name: 'Van', desc: 'Banalisé',
-    icon: [
-      ['path', 'M-14 8 V0 L-9 -7 H12 Q15 -7 15 -4 V8 Z'], // fourgon court
-      ['wheel', -8, 8], ['wheel', 9, 8],
-    ],
-  },
   ambu: {
     name: 'Ambulance', desc: 'Secours',
     icon: [
@@ -49,14 +42,13 @@ const VEHICLE_DEFS = {
 
 // Répartition des secteurs (degrés, 0 = droite, sens horaire écran) : le
 // premier véhicule en HAUT, les suivants à intervalle régulier. La roue se
-// répartit donc toute seule selon le NOMBRE de véhicules — elle était figée sur
-// quatre quartiers, le van banalisé en fait cinq.
+// répartit donc toute seule selon le NOMBRE de véhicules.
 export function sectorsForVehicles(ids) {
   const step = 360 / ids.length;
   return ids.map((id, i) => ({ id, angle: -90 + i * step, ...VEHICLE_DEFS[id] }));
 }
 
-const DEFAULT_SECTORS = sectorsForVehicles(['ccf', 'pickup', 'vtp', 'van', 'ambu']);
+const DEFAULT_SECTORS = sectorsForVehicles(['ccf', 'pickup', 'vtp', 'ambu']);
 
 const C = 180;        // centre du SVG (viewBox 360×360)
 const R0 = 62;        // rayon intérieur (trou central)

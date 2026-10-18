@@ -1,17 +1,3 @@
-// Worker Cloudflare : sert les assets statiques du jeu ET relaie le
-// multijoueur. Un salon = un Durable Object nommé par son code : les clients
-// s'y connectent en WebSocket sur /ws/<CODE> et le DO ne fait QUE relayer les
-// messages aux autres joueurs du salon - toute la simulation reste côté
-// clients. Le DO désigne aussi le HOST (autorité sur le feu, voir src/net.js) :
-// premier connecté, promu au suivant quand il part.
-//
-// Protocole (trames texte uniquement) :
-//   serveur → client : "you|<id>"     ton identifiant dans le salon
-//                      "host|<id>"    le host actuel (renvoyé à chaque changement)
-//                      "leave|<id>"   un équipier est parti
-//                      "<id>|<json>"  message d'un équipier, relayé tel quel
-//   client → serveur : "<json>"       diffusé aux autres, préfixé de ton id
-
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -25,8 +11,6 @@ export default {
 };
 
 const LOBBY_MAX = 8;
-// Les états courants font < 200 o ; le plafond large laisse passer les
-// morceaux de snapshot du feu (~300 cellules par message)
 const MSG_MAX = 32768;
 
 export class Lobby {
@@ -44,12 +28,8 @@ export class Lobby {
     }
     const pair = new WebSocketPair();
     const id = crypto.randomUUID().slice(0, 8);
-    // API hibernation : le DO peut être évacué de la RAM entre deux messages
-    // sans couper les sockets ; l'id du joueur survit dans l'attachement
     this.state.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment(id);
-    // Host : le premier arrivé, ou repris si l'ancien n'est plus connecté
-    // (id stocké en storage : il survit à l'hibernation du DO)
     let host = await this.state.storage.get('host');
     const live = new Set(sockets.map((w) => w.deserializeAttachment()));
     if (!host || !live.has(host)) {
@@ -73,7 +53,6 @@ export class Lobby {
   async _bye(ws) {
     const from = ws.deserializeAttachment();
     this._broadcast('leave|' + from, ws);
-    // Le host part : promotion du plus ancien restant
     const host = await this.state.storage.get('host');
     if (from !== host) return;
     const rest = this.state.getWebSockets().filter((w) => w !== ws);

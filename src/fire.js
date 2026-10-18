@@ -595,7 +595,7 @@ export class FireSystem {
   // en pinède et futaie (feu de cime, fuel > 0.6) ; le contre-feu, lui, reste
   // toujours un feu courant au ras du sol.
   _flameHeight(c, damp) {
-    if (c.ctrl > 0) return 1.6 * damp;
+    if (c.ctrl > 0) return 2.4 * damp;
     const base = (0.85 + c.fuel * 1.7) * (1.4 + Math.max(0, c.fuel - 0.6) * 8.5) * 2.3;
     // Respiration PARTAGÉE : hauteur lue dans un champ aux coordonnées MONDE de
     // la cellule, advecté par le vent. Les voisines montent et redescendent
@@ -911,13 +911,16 @@ export class FireSystem {
       // AVANCER le bord du feu de façon continue au lieu de le faire sauter d'un
       // carré de 5 m à chaque tick de l'automate.
       c.lit = c.lit < 1 ? Math.min(1, c.lit + litRate) : 1;
-      // Le brûlage dirigé est une ligne de torche, pas un embrasement : moitié
-      // d'intensité, sinon le contre-feu inonderait le terrain comme le sinistre.
+      // Le brûlage dirigé est une ligne de torche, pas un embrasement : un peu
+      // moins intense que le sinistre. Pas la moitié : c'est une ligne d'UNE
+      // cellule, que l'interpolation avec ses voisines vides rogne déjà de
+      // moitié sur ses bords - à 0,5 il ne restait qu'une lueur, invisible de la
+      // caméra haute, et la traînée du pick-up semblait ne rien faire.
       // Les deux derniers arguments sont le RELIEF du front (hauteur de flamme,
       // altitude du pied) : c'est de là, et de nulle part ailleurs, que le mur
       // de feu tire sa forme.
       c.fh = this._flameHeight(c, damp * fade * c.lit);
-      fireFieldPut(c.ix, c.iz, damp * fade * c.lit * (c.ctrl ? 0.5 : 1),
+      fireFieldPut(c.ix, c.iz, damp * fade * c.lit * (c.ctrl ? 0.85 : 1),
         damp * 0.4 * c.lit, c.fh, c.gy);
     }
     // Le brûlé qui couve garde des braises sombres : l'intérieur du foyer reste

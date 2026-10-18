@@ -25,9 +25,12 @@ export const settings = {
   volSfx: 100,          // volume des effets : feu, eau, moteurs, sirènes (%)
   volAmb: 60,           // volume de l'ambiance : vent, oiseaux, grillons (%)
   renderScale: 100,     // échelle de rendu interne (% de la fenêtre)
-  ao: true,             // occlusion ambiante (GTAO, la passe la plus chère)
-  dof: true,            // profondeur de champ (flou du lointain, effet maquette)
-  chromatic: true,      // aberration chromatique (frange de lentille aux bords)
+  autoRes: true,        // baisse l'échelle d'elle-même quand le jeu passe sous ~40 FPS
+  ao: false,            // occlusion ambiante (GTAO, la passe la plus chère)
+  dof: true,            // flou tilt-shift haut/bas de l'écran (effet maquette)
+  chromatic: false,     // aberration chromatique (frange de lentille aux bords)
+  camStyle: 'iso',      // iso : caméra haute à angle fixe | chase : poursuite derrière le véhicule
+  styleV: 1,            // version de la direction artistique (migrations ci-dessous)
   shadowHigh: true,     // ombres 2048² (sinon 1024²)
   msaa: true,           // anticrénelage MSAA 4× (sinon aucun)
   // Finesse du pas des VOLUMES raymarchés (feu, fumée). C'est le poste le
@@ -35,12 +38,11 @@ export const settings = {
   // est en pas × surface écran, donc baisser ce curseur se sent tout de
   // suite. À 60 % le grain du front se voit un peu plus, rien d'autre.
   fireQuality: 100,     // qualité des volumes de feu et de fumée (%)
-  // ŒUF DE PÂQUES. Le van banalisé et son groupe d'intervention n'ont rien à
-  // faire dans une caserne de pompiers : ils restent verrouillés par défaut et
-  // n'apparaissent NULLE PART tant qu'on ne les a pas activés — ni dans la roue
-  // de véhicule, ni dans la composition de l'unité.
-  vanUnlocked: false,
 };
+
+// Véhicules jouables (roue Tab, escortes). Un vieux cache qui en nommerait un
+// autre retombe sur le CCF (voir les gardes-fous plus bas).
+const VEHICLES = ['ccf', 'pickup', 'vtp', 'ambu'];
 
 // Réglages persistés en cache navigateur : rechargés au boot, écrits à chaque
 // changement. Seules les clés connues sont reprises (un vieux cache n'injecte
@@ -64,6 +66,9 @@ try {
       settings.brigadeComp = comp;
     }
   }
+  // Direction artistique « folio » (styleV 1) : l'AO et l'aberration
+  // chromatique n'en font plus partie - un vieux cache les rallumerait.
+  if (!saved.styleV) { settings.ao = false; settings.chromatic = false; settings.styleV = 1; }
 } catch { /* cache illisible : on repart des défauts */ }
 // Assainissement (vieux cache, valeurs inconnues) : types valides, 9 max
 settings.brigadeComp = settings.brigadeComp
@@ -72,22 +77,11 @@ settings.brigadeComp = settings.brigadeComp
 if (settings.brigadeComp.length === 0) settings.brigadeComp = ['ccf'];
 // Escortes de l'unité : exactement 2 modèles valides
 {
-  // 'van' n'est admis que déverrouillé : un vieux cache ne doit pas pouvoir
-  // faire réapparaître l'œuf de Pâques tout seul.
-  const ok = settings.vanUnlocked ? ['ccf', 'pickup', 'vtp', 'van', 'ambu'] : ['ccf', 'pickup', 'vtp', 'ambu'];
   const c = Array.isArray(settings.convoyComp) ? settings.convoyComp : [];
-  settings.convoyComp = [0, 1].map((i) => (ok.includes(c[i]) ? c[i] : 'ccf'));
+  settings.convoyComp = [0, 1].map((i) => (VEHICLES.includes(c[i]) ? c[i] : 'ccf'));
 }
 // Garde-fou : un vieux cache ne peut pas injecter un modèle de véhicule inconnu
-if (!VEHICLE_IDS().includes(settings.vehicle)) settings.vehicle = 'ccf';
-
-// Liste des véhicules RÉELLEMENT disponibles. Un seul endroit décide, et la
-// roue comme les gardes-fous de cache s'y réfèrent.
-export function VEHICLE_IDS() {
-  return settings.vanUnlocked
-    ? ['ccf', 'pickup', 'vtp', 'van', 'ambu']
-    : ['ccf', 'pickup', 'vtp', 'ambu'];
-}
+if (!VEHICLES.includes(settings.vehicle)) settings.vehicle = 'ccf';
 
 // Exportée : la roue de véhicule (Tab) persiste aussi son choix
 export function persist() {
@@ -95,6 +89,9 @@ export function persist() {
     localStorage.setItem(STORE_KEY, JSON.stringify(settings));
   } catch { /* stockage indisponible (navigation privée…) : tant pis */ }
 }
+
+const CHECK_SVG = `<svg viewBox="0 0 28 28" width="34" height="34" style="margin:-9px 0 0 -2px;overflow:visible" aria-hidden="true">
+  <path d="M3 15 C6 17, 8 20, 10 24 C14 14, 19 7, 29 -1" fill="none" stroke="#2f6bff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 const BIOMES = [['auto', 'Aléatoire'], ['plaine', 'Plaine'], ['foret', 'Forêt'], ['montagne', 'Montagne']];
 const WINDS = [['auto', 'Auto'], ['faible', 'Faible'], ['moyen', 'Moyen'], ['fort', 'Fort']];
@@ -212,13 +209,17 @@ export class SettingsUI {
     tGame.appendChild(this._toggle('Largages Canadair auto', 'autoCanadair'));
     tGame.appendChild(this._range('Rechargement Canadair', 'canadairCd', 5, 90, 5, (v) => `${v} s`));
     tGame.appendChild(this._range('Rechargement hélico', 'heliCd', 5, 60, 1, (v) => `${v} s`));
-    tGame.appendChild(this._toggle('Unité spéciale (van banalisé)', 'vanUnlocked'));
 
     this._buildBrigade(tBrigade);
 
+    this._gpu = document.createElement('div');
+    this._gpu.className = 'settings-gpu';
+    tGfx.appendChild(this._gpu);
+    tGfx.appendChild(this._select('Caméra', [['iso', 'Haute, angle fixe'], ['chase', 'Poursuite']], 'camStyle'));
     tGfx.appendChild(this._range('Échelle de rendu', 'renderScale', 50, 100, 5, (v) => `${v} %`));
+    tGfx.appendChild(this._toggle('Résolution auto', 'autoRes'));
     tGfx.appendChild(this._toggle('Occlusion ambiante', 'ao'));
-    tGfx.appendChild(this._toggle('Profondeur de champ', 'dof'));
+    tGfx.appendChild(this._toggle('Flou de maquette', 'dof'));
     tGfx.appendChild(this._toggle('Aberration chromatique', 'chromatic'));
     tGfx.appendChild(this._toggle('Ombres nettes', 'shadowHigh'));
     tGfx.appendChild(this._toggle('Anticrénelage (MSAA)', 'msaa'));
@@ -436,9 +437,12 @@ export class SettingsUI {
     const row = this._row(label);
     const btn = document.createElement('button');
     btn.className = 'settings-toggle';
+    // Case de formulaire : la coche est tracée au stylo, et déborde un peu
+    // de la case comme une vraie coche griffonnée
     const paint = () => {
       btn.classList.toggle('on', !!settings[key]);
-      btn.textContent = settings[key] ? 'ON' : 'OFF';
+      btn.setAttribute('aria-pressed', settings[key] ? 'true' : 'false');
+      btn.innerHTML = settings[key] ? CHECK_SVG : '';
     };
     paint();
     btn.addEventListener('click', () => {
@@ -471,6 +475,27 @@ export class SettingsUI {
     wrap.appendChild(val);
     row.appendChild(wrap);
     return row;
+  }
+
+  // Carte graphique utilisée, et la marche à suivre si c'est la puce intégrée.
+  // Le jeu ne peut pas changer de GPU lui-même : c'est un réglage Windows.
+  setGpuInfo(name, integrated, software) {
+    // « ANGLE (NVIDIA, NVIDIA GeForce RTX … (0x…) Direct3D11 …) » → le nom seul
+    const m = name.match(/ANGLE \([^,]*, (.*?)\s*(\(0x|Direct3D|$)/);
+    const short = (m ? m[1] : name).trim() || 'inconnue';
+    this._gpu.classList.toggle('warn', integrated);
+    this._gpu.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'settings-gpu-name';
+    head.textContent = `Carte graphique : ${short}`;
+    this._gpu.appendChild(head);
+    if (!integrated) return;
+    const p = document.createElement('div');
+    p.className = 'settings-gpu-help';
+    p.textContent = software
+      ? "Le navigateur dessine sans carte graphique : activez « Utiliser l'accélération graphique » dans ses paramètres, puis relancez-le."
+      : 'Le navigateur utilise la puce intégrée. Si ce PC a une carte dédiée : Paramètres Windows › Système › Écran › Graphiques › votre navigateur › Hautes performances, puis relancez complètement le navigateur.';
+    this._gpu.appendChild(p);
   }
 
   // Grise la distance quand les feux spontanés sont coupés

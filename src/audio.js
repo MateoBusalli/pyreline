@@ -479,39 +479,6 @@ export class AudioSystem {
     this._burst(this.busUi, { when: 0.16, type: 'bandpass', freq: 1800, q: 3, peak: 0.02, decay: 0.14 });
   }
 
-  // COUP DE FEU. La première version sonnait comme une raquette à moustiques :
-  // trop de bruit filtré haut, pas de corps, pas de queue. Une détonation, ce
-  // n'est pas un sifflement — c'est une DÉTENTE (impulsion très courte), un
-  // CORPS grave qui donne le calibre, et une TRAÎNE qui s'en va dans le
-  // paysage. Les trois couches sont ici dans cet ordre, et c'est la deuxième
-  // qui manquait totalement.
-  gunshot(pos) {
-    if (!this.ctx) return;
-    const s = this._spatial(pos.x, pos.y, pos.z, 130);
-    if (s.g < 0.01) return;                    // trop loin : rien à jouer
-    // Variation de timbre à chaque coup, sinon la rafale sonne comme un
-    // échantillon collé bout à bout.
-    const v = 0.9 + Math.random() * 0.2;
-    // 1. Le COUP : sinus qui plonge de 190 à 45 Hz en 90 ms. C'est lui qui
-    //    donne la poussée dans la poitrine ; sans lui il ne reste qu'un chuintement.
-    this._beep(this.busSfx, {
-      type: 'sine', freq: 190 * v, to: 45, peak: 0.42 * s.g,
-      attack: 0.001, decay: 0.09, pan: s.pan,
-    });
-    // 2. La DÉTENTE : bruit large passé en lowpass, très bref. Lowpass et non
-    //    highpass — c'est tout le sujet, un highpass ne laisse que la sifflante.
-    this._burst(this.busSfx, {
-      type: 'lowpass', freq: 2600 * v, q: 0.7,
-      peak: 0.5 * s.g, attack: 0.001, decay: 0.045, pan: s.pan,
-    });
-    // 3. La TRAÎNE : elle part généreusement en réverb, c'est elle qui place le
-    //    tir dans le décor au lieu de le coller à l'oreille.
-    this._burst(this.busSfx, {
-      when: 0.02, type: 'bandpass', freq: 780, q: 0.9,
-      peak: 0.17 * s.g, attack: 0.004, decay: 0.26, pan: s.pan, verb: 0.65,
-    });
-  }
-
   // Tonnerre de l'outil foudre : claquement puis roulement grave, retardés
   // par la distance (340 m/s) - l'éclair lointain gronde après coup
   thunder(pos) {
@@ -766,9 +733,7 @@ export class AudioSystem {
     // 435/488 Hz, cadence lente (1,05 s/ton) ; SAMU 435/651 Hz (intervalle de
     // quinte), cadence DOUBLE (0,53 s/ton). Toute ambulance - le camion du
     // joueur COMME une escorte de l'unité - joue donc le deux-tons SAMU.
-    // Le van banalisé reprend le deux-tons du SAMU (435/651, cadence double) :
-    // c'est une unité d'intervention, pas un engin d'incendie.
-    const tone = (m) => (m === 'ambu' || m === 'van'
+    const tone = (m) => (m === 'ambu'
       ? { hiF: 651, per: 0.53 }
       : { hiF: 488, per: 1.05 });
     if (wail) {

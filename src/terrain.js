@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SimplexNoise, mulberry32 } from './noise.js';
 import { addFireGlow } from './firefield.js';
+import { FOG_RES } from './stylize.js';
 
 const CHUNK_SIZE = 80;
 const SEGMENTS = 48;
@@ -15,16 +16,10 @@ export const WATER_LEVEL = -5;
 
 const noise = new SimplexNoise(20260705);
 
-// ===== Options graphiques (menu Paramètres) : affichage herbe / blé =====
 let showGrass = true;
 let showWheat = true;
 export function setVegVisible(grass, wheat) { showGrass = grass; showWheat = wheat; }
 
-// ============================== FEU =========================================
-// Le système de feu (fire.js) enregistre ici sa source d'état : degré de
-// brûlure 0..1 en un point. Les chunks se reconstruisant à l'identique depuis
-// la seed, cette source est consultée au (re)build pour re-carboniser sol,
-// arbres et herbe des zones déjà touchées - l'incendie survit au streaming.
 let scorchAt = null;
 export function setScorchSource(fn) { scorchAt = fn; }
 
@@ -33,17 +28,11 @@ function smoothstep(a, b, x) {
   return t * t * (3 - 2 * t);
 }
 
-// ============================== BIOMES ======================================
-// Champs de bruit à TRÈS basse fréquence : un biome s'étend sur des kilomètres
-// et se traverse en minutes. On passe des champs aux forêts denses, puis aux
-// contreforts et aux montagnes - jamais de patchwork qui change tous les 50 m.
 
-// 0 = plaine, 1 = pleine montagne (massifs de ~4 km)
 export function mountainness(x, z) {
   return smoothstep(0.1, 0.58, noise.noise2D(x * 0.00022 + 40, z * 0.00022));
 }
 
-// Biome dominant en un point (pour le choix du point de spawn)
 export function biomeAt(x, z) {
   if (mountainness(x, z) > 0.4) return 'montagne';
   if (forestDensity(x, z) > 0.4) return 'foret';
@@ -1279,13 +1268,13 @@ export function slopeAt(x, z, target = new THREE.Vector2()) {
 // Sol accordé aux brins : l'écart A/B était surtout un écart de JAUNE, si bien
 // que les brins verts se détachaient sur un fond olive - l'effet « poil sur la
 // peau ». Resserrés vers le vert, sol et herbe se lisent comme une seule masse.
-const cGrassA = new THREE.Color('#699a41');
-const cGrassB = new THREE.Color('#7aa94b');
-const cGrassDark = new THREE.Color('#5d8a3c'); // creux d'herbe plus sombres
-const cLitter = new THREE.Color('#8a6f45');    // tapis de feuilles sous les arbres
+const cGrassA = new THREE.Color('#aeac2f');
+const cGrassB = new THREE.Color('#b8b62e');
+const cGrassDark = new THREE.Color('#9c9b2a'); // creux d'herbe plus sombres
+const cLitter = new THREE.Color('#b7a03e');    // tapis de feuilles sous les arbres
 const cDry = new THREE.Color('#c9bd6a');
 const cRock = new THREE.Color('#9a9187');
-const cAlpine = new THREE.Color('#a3b35c');    // pelouse alpine jaunie
+const cAlpine = new THREE.Color('#c2b545');    // pelouse alpine jaunie
 const cChar = new THREE.Color('#3f3833');      // sol cendré après incendie
 const cCharVeg = new THREE.Color('#2f2823');   // feuillage carbonisé
 const cCharTrunk = new THREE.Color('#231d18'); // troncs calcinés
@@ -1424,44 +1413,144 @@ function stampCanopyHeight(g) {
   return g;
 }
 
-// Canopée moelleuse : amas de sphères bosselées fusionnées, shading lissé.
-function softCanopy(blobs) {
-  const parts = blobs.map(({ r, x = 0, y, z = 0, sx = 1, sy = 1, sz = 1, detail = 1 }) => {
-    const g = new THREE.IcosahedronGeometry(r, detail);
-    const p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      const px = p.getX(i), py = p.getY(i), pz = p.getZ(i);
-      const bump = 1 + noise.noise2D(px * 1.6 + y * 3.1, pz * 1.6 - x) * 0.16;
-      p.setXYZ(i, px * bump * sx, py * bump * sy, pz * bump * sz);
+// --- FEUILLAGE « DUVETEUX » (technique du folio 2025 de Bruno Simon) --------
+// Une boule de feuillage n'est plus une sphère polygonale mais un NUAGE de
+// petits plans découpés en alpha (des grappes de feuilles), toujours tournés
+// vers la caméra. Leurs normales sont celles de la SPHÈRE porteuse : la
+// lumière glisse sur l'ensemble comme sur un volume lisse, tandis que la
+// découpe donne la silhouette ébouriffée. Aucune facette ne se lit plus.
+//
+// Texture : une vingtaine de feuilles en fuseau, dégradé clair au centre ;
+// le seuil d'alpha (shader) les découpe. Générée ici, rien à charger.
+const LEAF_TEX = (() => {
+  const S = 128;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, S, S);
+  ctx.globalCompositeOperation = 'lighten';
+  const rnd = mulberry32(0x1eaf);
+  for (let i = 0; i < 24; i++) {
+    // dans un disque (pas de bord de quad visible), un peu plus dense au centre
+    const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * S * 0.33;
+    const len = S * (0.09 + rnd() * 0.05);
+    ctx.save();
+    ctx.translate(S / 2 + Math.cos(a) * d, S / 2 + Math.sin(a) * d);
+    ctx.rotate(rnd() * Math.PI);
+    ctx.scale(1, 0.55);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, len);
+    g.addColorStop(0, '#fff');
+    g.addColorStop(1, '#000');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, len, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.NoColorSpace;
+  return t;
+})();
+const LEAF_CUT = 0.35; // seuil de découpe de la texture
+// VOIR À TRAVERS (folio) : autour du véhicule À L'ÉCRAN, le seuil de découpe
+// monte jusqu'à tout effacer - les houppiers placés DEVANT lui s'ouvrent au
+// lieu de le cacher. Seuls les fragments plus proches de la caméra que le
+// véhicule sont concernés : la forêt derrière lui reste pleine.
+//   xy : position du véhicule en uv écran, z/w : rayons intérieur/extérieur
+//   (en hauteurs d'écran), z = 0 coupe l'effet ; depth : sa distance caméra
+export const LEAF_SEE = new THREE.Vector4(0.5, 0.5, 0, 0);
+export const LEAF_SEE_DEPTH = { value: 0 };
+// Ombres portées découpées elles aussi : sans ça, chaque plan projetterait un
+// carré plein et l'ombre d'un arbre serait une mosaïque de tuiles.
+const LEAF_DEPTH_MAT = new THREE.MeshDepthMaterial({
+  depthPacking: THREE.RGBADepthPacking, alphaMap: LEAF_TEX, alphaTest: LEAF_CUT,
+});
+
+// blobs : sphères porteuses { r, x, y, z, sx, sy, sz }. Par plan :
+//   position : quad TANGENT à la sphère (c'est lui que voit la passe d'ombre)
+//   aLeafOff : sommet - centre du quad (le shader recentre puis...)
+//   aCorner  : ...décale dans le plan de l'écran (billboard)
+function fluffyCanopy(blobs, seed = 1) {
+  const rnd = mulberry32(seed * 7919 + 13);
+  const pos = [], nor = [], uv = [], off = [], cor = [], fac = [], idx = [];
+  const n0 = new THREE.Vector3(), t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
+  const c = new THREE.Vector3(), v = new THREE.Vector3(), nn = new THREE.Vector3();
+  const UP = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
+  const CORNERS = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+  for (const { r, x = 0, y, z = 0, sx = 1, sy = 1, sz = 1 } of blobs) {
+    const count = Math.max(18, Math.round(18 * r * r * (sx + sy + sz) / 3));
+    for (let k = 0; k < count; k++) {
+      // Direction uniforme, rayon tiré vers la surface (1 - u³)
+      const cz = rnd() * 2 - 1, ph = rnd() * Math.PI * 2, sxy = Math.sqrt(1 - cz * cz);
+      n0.set(sxy * Math.cos(ph), cz, sxy * Math.sin(ph));
+      const rad = r * (1 - Math.pow(rnd(), 3));
+      c.set(x + n0.x * rad * sx, y + n0.y * rad * sy, z + n0.z * rad * sz);
+      t1.crossVectors(Math.abs(n0.y) > 0.9 ? X : UP, n0).normalize();
+      t2.crossVectors(n0, t1);
+      const size = r * 0.95 * (0.8 + rnd() * 0.4);
+      const rot = rnd() * Math.PI * 2, cr = Math.cos(rot), sr = Math.sin(rot);
+      const f = rnd();
+      const base = pos.length / 3;
+      for (const [u0, v0] of CORNERS) {
+        const ox = (u0 * cr - v0 * sr) * size, oy = (u0 * sr + v0 * cr) * size;
+        v.copy(c).addScaledVector(t1, ox).addScaledVector(t2, oy);
+        pos.push(v.x, v.y, v.z);
+        off.push(v.x - c.x, v.y - c.y, v.z - c.z);
+        cor.push(ox, oy);
+        uv.push(u0 + 0.5, v0 + 0.5);
+        // Normale de la sphère, à peine inclinée vers le coin (relief doux)
+        nn.copy(n0).multiplyScalar(0.85).addScaledVector(t1, ox / size * 0.3).addScaledVector(t2, oy / size * 0.3).normalize();
+        nor.push(nn.x, nn.y, nn.z);
+        fac.push(f);
+      }
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
     }
-    g.translate(x, y, z);
-    return g;
-  });
-  const merged = mergeGeometries(parts);
-  merged.computeVertexNormals();
-  return stampCanopyHeight(merged);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('aLeafOff', new THREE.Float32BufferAttribute(off, 3));
+  g.setAttribute('aCorner', new THREE.Float32BufferAttribute(cor, 2));
+  g.setIndex(idx);
+  // Hauteur dans le houppier (même dégradé qu'avant) ; teinte PAR PLAN
+  // (stampCanopyHeight la tirerait par triangle : chaque quad serait coupé
+  // en deux teintes)
+  stampCanopyHeight(g);
+  g.setAttribute('aFacet', new THREE.Float32BufferAttribute(fac, 1));
+  g.userData.leafDepth = true;
+  return g;
+}
+// Géométries sans feuilles (jeunes pousses) passant par le même shader : les
+// attributs du billboard à zéro le désactivent proprement.
+function noLeafAttrs(g) {
+  const n = g.attributes.position.count;
+  g.setAttribute('aLeafOff', new THREE.Float32BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute('aCorner', new THREE.Float32BufferAttribute(new Float32Array(n * 2), 2));
+  return g;
 }
 
 // Conifère : boules empilées et décroissantes → cône doux et touffu
-const pineGeo = softCanopy([
+const pineGeo = fluffyCanopy([
   { r: 2.4, y: 3.3, sy: 0.85 },
   { r: 2.0, y: 4.9, sy: 0.9 },
   { r: 1.5, y: 6.3 },
   { r: 0.95, y: 7.5 },
 ]);
 // Feuillu : grappe de boules décalées → houppier rond et billowy
-const blobGeo = softCanopy([
+const blobGeo = fluffyCanopy([
   { r: 2.0, x: 0, y: 4.1 },
   { r: 1.6, x: 1.2, y: 4.7 },
   { r: 1.55, x: -1.1, y: 4.5 },
   { r: 1.5, x: 0.3, y: 5.5, z: -0.2 },
   { r: 1.4, x: -0.3, y: 3.5, z: 0.6 },
-]);
-const bushGeo = softCanopy([
+], 2);
+const bushGeo = fluffyCanopy([
   { r: 0.9, x: 0, y: 0.55, sy: 0.8 },
   { r: 0.7, x: 0.55, y: 0.5 },
   { r: 0.65, x: -0.5, y: 0.6 },
-]);
+], 3);
 const rockGeo = new THREE.IcosahedronGeometry(1, 0);
 // Botte de foin : cylindre couché dans les chaumes
 const baleGeo = new THREE.CylinderGeometry(0.75, 0.75, 1.3, 12);
@@ -1483,7 +1572,7 @@ const sproutGeo = (() => {
   }
   // Même attribut que les houppiers : sans lui, l'attribut manquant vaudrait 0
   // côté GPU et les jeunes pousses sortiraient uniformément à la teinte d'ombre.
-  return stampCanopyHeight(mergeGeometries(parts));
+  return noLeafAttrs(stampCanopyHeight(mergeGeometries(parts)));
 })();
 // Souche : petit fût évasé coupé net
 const stumpGeo = new THREE.CylinderGeometry(0.34, 0.5, 0.55, 7);
@@ -1591,10 +1680,33 @@ const deadMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatShading: 
 // qui sont dix fois plus hauts et perchés — leurs cimes s'écraseraient en
 // galettes dès que le sol s'embraserait sous eux.
 const LEAF_ON_COMPILE = (shader) => {
+  shader.uniforms.uLeafTex = { value: LEAF_TEX };
+  shader.uniforms.uSee = { value: LEAF_SEE };
+  shader.uniforms.uSeeRes = { value: FOG_RES };
+  shader.uniforms.uSeeDepth = LEAF_SEE_DEPTH;
   shader.vertexShader = shader.vertexShader
+    // BILLBOARD : chaque plan de feuilles est recentré, projeté, puis déplié
+    // dans le plan de l'écran. Les patchs chaînés ensuite (fondu de lisière,
+    // feu) s'insèrent juste avant project_vertex et voient donc le CENTRE du
+    // plan - c'est lui qui porte la position monde, l'ombre reçue, la brûlure.
+    .replace('#include <project_vertex>', /* glsl */ `vLeafUv = uv;
+      vLeaf = step(1e-6, dot(aCorner, aCorner));
+      transformed -= aLeafOff;
+      #include <project_vertex>
+      {
+        float lsc = length(modelMatrix[0].xyz);
+        #ifdef USE_INSTANCING
+          lsc *= length(instanceMatrix[0].xyz);
+        #endif
+        mvPosition.xy += aCorner * lsc;
+        gl_Position = projectionMatrix * mvPosition;
+      }`)
     .replace('#include <common>', /* glsl */ `#include <common>
       attribute float aCanopy;
       attribute float aFacet;
+      attribute vec3 aLeafOff;
+      attribute vec2 aCorner;
+      varying vec2 vLeafUv; varying float vLeaf;
       varying float vUpN; varying float vCan; varying float vTint; varying float vFacet;
       float lhash(vec2 p) { return fract(sin(dot(mod(p, 256.0), vec2(41.3, 289.1))) * 7919.0); }
       float lnoise(vec2 p) {
@@ -1612,12 +1724,22 @@ const LEAF_ON_COMPILE = (shader) => {
       vec4 wOrigin = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
       vTint = lnoise(wOrigin.xz * 0.018);`);
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nvarying float vUpN;\nvarying float vCan;\nvarying float vTint;\nvarying float vFacet;')
+    .replace('#include <common>', '#include <common>\nvarying float vUpN;\nvarying float vCan;\nvarying float vTint;\nvarying float vFacet;\nvarying vec2 vLeafUv;\nvarying float vLeaf;\nuniform sampler2D uLeafTex;\nuniform vec4 uSee;\nuniform vec2 uSeeRes;\nuniform float uSeeDepth;')
+    .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+      if (vLeaf > 0.5) {
+        float cut = ${LEAF_CUT.toFixed(3)};
+        if (uSee.z > 0.0 && uSeeRes.y > 0.5 && vViewPosition.z < uSeeDepth) {
+          vec2 sd = gl_FragCoord.xy / uSeeRes - uSee.xy;
+          sd.x *= uSeeRes.x / uSeeRes.y;
+          cut = mix(1.01, cut, smoothstep(uSee.z, uSee.w, length(sd)));
+        }
+        if (texture2D(uLeafTex, vLeafUv).r < cut) discard;
+      }`)
     .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
       // 1. DÉGRADÉ VERTICAL : cime éclairée, dessous à l'ombre. C'est le terme
       //    dominant, et celui qui manquait — la normale seule ne le donne pas.
       float can = smoothstep(0.05, 0.78, vCan);
-      diffuseColor.rgb *= mix(0.74, 1.22, can);
+      diffuseColor.rgb *= mix(0.84, 1.08, can);
       // 2. Cimes plus CHAUDES : la référence tire au vert-jaune en haut.
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.14, 1.05, 0.70), can * 0.34);
       // 3. Bruit SPATIAL large : les arbres voisins partagent leur teinte, au
@@ -1630,7 +1752,7 @@ const LEAF_ON_COMPILE = (shader) => {
       //    polygones ». Les facettes du dessus virent aussi plus clair/chaud,
       //    celles du dessous restent sourdes : la cime accroche la lumière.
       float fv = vFacet;
-      diffuseColor.rgb *= mix(0.80, 1.18, fv);
+      diffuseColor.rgb *= mix(0.86, 1.06, fv);
       diffuseColor.rgb = mix(diffuseColor.rgb,
                              diffuseColor.rgb * vec3(1.10, 1.04, 0.78),
                              fv * can * 0.30);`);
@@ -1660,7 +1782,9 @@ const houseGlassMat = new THREE.MeshStandardMaterial({ color: '#ffffff', flatSha
 // Blé et avoine : le champ ONDULE. Des vagues de vent longues traversent la
 // parcelle, les épis se couchent puis se redressent (bend ∝ hauteur²), avec un
 // léger frisson par touffe. C'était le grand absent : le blé était figé.
-const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
+// Sol LISSE : avec l'éclairage peint (stylize.js), chaque facette prenait sa
+// propre part de teinte d'ombre et le relief se lisait en bandes violettes.
+const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true });
 // Piste en ombrage LISSÉ : en flat shading, chaque facette inclinée par une
 // ornière devenait une tache sombre polygonale - lissée, l'ornière redevient
 // un sillon doux et continu qui suit la route.
@@ -1889,12 +2013,14 @@ trailMat.onBeforeCompile = (shader) => {
 // Palettes RESSERRÉES en clarté : la variation d'un arbre à l'autre vient
 // désormais du bruit spatial du shader, qui la fait partager aux voisins. Des
 // clartés très écartées par instance redonnaient l'effet confetti.
-const PINE_COLORS = ['#4a8659', '#508d55', '#447c54', '#569355'].map((c) => new THREE.Color(c));
-const BLOB_COLORS = ['#7ab355', '#86bd5e', '#74ad57', '#81b852'].map((c) => new THREE.Color(c));
-const BUSH_COLORS = ['#6aa350', '#72aa55', '#649d52'].map((c) => new THREE.Color(c));
+const PINE_COLORS = ['#8f9e34', '#9aa636', '#86972f', '#a3ab3a'].map((c) => new THREE.Color(c));
+// Palette du folio : chênes olive-jaune, et un arbre sur douze roux comme ses bouleaux
+const BLOB_COLORS = ['#b4b536', '#c6c238', '#a9ad33', '#d8cf3b', '#bdb834', '#cfc83a',
+  '#b0b234', '#c9c43a', '#b8b636', '#d2ca3a', '#aaa931', '#ff7a3a'].map((c) => new THREE.Color(c));
+const BUSH_COLORS = ['#b4b536', '#c2be38', '#a9ad33'].map((c) => new THREE.Color(c));
 const ROCK_COLORS = ['#a99f93', '#948b80', '#b5aca0'].map((c) => new THREE.Color(c));
 const STRAW_COLORS = ['#dcbd72', '#cfa95c', '#e3c987'].map((c) => new THREE.Color(c));
-const SPROUT_COLORS = ['#7cbf4e', '#8fca5a', '#6cb047'].map((c) => new THREE.Color(c));
+const SPROUT_COLORS = ['#bdbb3a', '#c9c540', '#b0b034'].map((c) => new THREE.Color(c));
 const DEADWOOD_COLORS = ['#8a7a5f', '#7b6a52', '#96856a'].map((c) => new THREE.Color(c));
 // Villages : façades crème/ocre, toits terre cuite, volets pastel du Midi
 const FACADE_COLORS = ['#e9dcc3', '#f0e7d8', '#e3cba4', '#ddc9b3', '#e8d2ae'].map((c) => new THREE.Color(c));
@@ -1915,11 +2041,11 @@ function vary(rng, base) {
 const cDug = new THREE.Color('#8f6b45');
 
 // --- Piste de terre : ruban détaillé qui épouse le relief creusé ---
-const cDirt = new THREE.Color('#b8925c'); // terre claire : la piste tranche sur le vert
-const cDirtDark = new THREE.Color('#886640');
-const cRut = new THREE.Color('#795b39');
+const cDirt = new THREE.Color('#f0a254'); // terre claire : la piste tranche sur le vert
+const cDirtDark = new THREE.Color('#d48844');
+const cRut = new THREE.Color('#c27a3c');
 const cGravel = new THREE.Color('#9d968b');  // piste plus caillouteuse en montagne
-const cMossy = new THREE.Color('#6f9a49');   // bande centrale herbeuse entre les traces
+const cMossy = new THREE.Color('#b0ad30');   // bande centrale herbeuse entre les traces
 // Routes de village : bitume GRIS FROID et assez sombre pour trancher avec la
 // terre de la piste sous le soleil ambré (un gris chaud virait au taupe et les
 // deux revêtements devenaient indistinguables)
@@ -1929,7 +2055,7 @@ const cAsphaltRut = new THREE.Color('#54585a');
 const cVillageGround = new THREE.Color('#c4aa7e'); // sol tassé des places de bourg
 const cLakeBed = new THREE.Color('#54614a');       // vase du fond, vue au travers de l'eau
 const cShore = new THREE.Color('#c2b489');         // grève humide au bord du lac
-const cGarden = new THREE.Color('#84b34f');        // pelouses entretenues des parcelles
+const cGarden = new THREE.Color('#bfbd38');        // pelouses entretenues des parcelles
 const rowColor = new THREE.Color();
 const grassTmp = new THREE.Color();
 
@@ -2260,7 +2386,7 @@ function buildVillageRoads(v, originX, originZ, group) {
 // épars. Le registre « végétation haute » reste tenu par le blé, ce qui rend
 // enfin le contraste pelouse / champ lisible.
 const GRASS_H = 0.42;
-const TUFT_N = 12;    // lames par touffe : la référence pousse en PAQUETS denses
+const TUFT_N = 8;     // lames par touffe : des PAQUETS de lames larges (caméra haute : une lame fine scintille)
 const TUFT_R = 0.20;  // rayon du paquet au sol
 
 // Une LAME : quad LARGE à pointe ARRONDIE. La référence n'est pas faite de
@@ -2302,13 +2428,13 @@ function makeBladeGeo(h, w, curve = 1) {
 // L'éventail précédent, lui, étalait les lames au sol : vu d'en haut, des étoiles.
 // height : hauteur de référence des lames. lean : inclinaison maximale — le blé
 // se tient plus droit que l'herbe. wide : largeur des lames.
-function makeTuftGeo(height = GRASS_H, n = TUFT_N, radius = TUFT_R, lean = 0.34, wide = 0.036, curve = 1) {
+function makeTuftGeo(height = GRASS_H, n = TUFT_N, radius = TUFT_R, lean = 0.34, wide = 0.075, curve = 1) {
   const pos = [], idx = [];
   let seed = 1337;                                  // paquet FIGÉ : même touffe partout,
   const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296; // variété par l'instance
   for (let b = 0; b < n; b++) {
     const h = height * (0.58 + 0.52 * rnd());       // hauteurs mêlées dans le paquet
-    const g = makeBladeGeo(h, wide + 0.018 * rnd(), curve);
+    const g = makeBladeGeo(h, wide + wide * 0.4 * rnd(), curve);
     g.rotateX(0.05 + lean * rnd());                 // inclinaisons variées, sans coucher
     g.rotateY(rnd() * Math.PI * 2);                 // orientations tous azimuts : le paquet
                                                     // garde une silhouette pleine sous tout
@@ -2562,13 +2688,14 @@ function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpa
       // touffe porte donc son rang dans instanceColor.r, et sort de terre quand
       // la densité de sa tuile franchit ce rang. Même mécanique que le fondu de
       // distance : elle monte du sol, elle ne grossit pas.
-      // La densité est RECALCULÉE ici comme le CPU la calcule (centre de tuile
-      // en instanceColor.gb, moyenne du bord le plus proche et du centre), donc
-      // les deux sont d'accord au chiffre près : aucune instance n'est dessinée
-      // pour rien, et aucune ne manque.
-      vec2 tRel = instanceColor.gb - uLodC;
-      vec2 tEdge = max(abs(tRel) - vec2(${(GRASS_TILE / 2).toFixed(1)}), vec2(0.0));
-      float dens = 0.5 * (gFrac(length(tEdge)) + gFrac(length(tRel)));
+      // Densité prise à la position de LA TOUFFE, pas de sa tuile. Une densité
+      // par tuile faisait des marches tous les 20 m : avec la caméra haute, qui
+      // embrasse bien plus que le disque plein autour du camion, ces marches
+      // dessinaient une grille dans toute la prairie. Ici elle décroît
+      // continûment ; le CPU, lui, garde pour chaque tuile la densité de son
+      // point le PLUS PROCHE (le maximum), donc aucune touffe utile n'est
+      // tronquée - les surnuméraires restent simplement enterrées.
+      float dens = gFrac(distance(iPos.xz, uLodC));
       // La fenêtre de croissance se REFERME quand la densité approche de 1.
       // Sinon les rangs supérieurs à 1 - GROW_W ne poussaient JAMAIS : en zone
       // inondée la densité vaut exactement 1, donc le rang 0,95 restait bloqué à
@@ -2641,7 +2768,10 @@ function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpa
       // donc de multiplier l'albédo par des coordonnées de tuile. On écrase.
       // Sans map ni couleurs de sommets, diffuseColor valait 1 : rien d'autre
       // n'est perdu.
-      diffuseColor.rgb = gcol;`)
+      diffuseColor.rgb = gcol;
+      // Pied du brin dans la couleur d'ombre (stylize.js) : la prairie prend
+      // sa texture, pointes claires sur fond sombre, comme dans le folio
+      pyrExtraShade = (1.0 - smoothstep(0.0, 0.75, vH)) * 0.85;`)
     // Normale redressée vers le ciel — APRÈS le chunk, donc après le
     // retournement DoubleSide (faceDirection) : sinon une lame sur deux, vue de
     // dos, se retrouverait éclairée par le DESSOUS et virerait au noir.
@@ -2673,7 +2803,7 @@ function makeBladeMat({ tuftH, bot, top, sway, emissive, gradOff = 0.04, gradSpa
 }
 
 const grassMat = makeBladeMat({
-  tuftH: TUFT_H, bot: '#24491a', top: '#8ed94f', sway: 0.075, emissive: [0.10, 0.16, 0.05],
+  tuftH: TUFT_H, bot: '#6e6c1f', top: '#c8c53c', sway: 0.075, emissive: [0.03, 0.03, 0.0],
   upBias: 0.92,   // pelouse éclairée comme le sol : plus de moitié d'écran sombre
 });
 
@@ -2684,7 +2814,7 @@ const grassMat = makeBladeMat({
 // couche-ci fournit la MASSE, qui manquait totalement (des tiges éparses sur un
 // aplat jaune).
 const WHEAT_H = 1.15;
-const wheatTuftGeo = makeTuftGeo(WHEAT_H, 9, 0.15, 0.13, 0.022, 0.32);
+const wheatTuftGeo = makeTuftGeo(WHEAT_H, 9, 0.15, 0.13, 0.042, 0.32);
 wheatTuftGeo.computeBoundingBox();
 const WHEAT_TUFT_H = wheatTuftGeo.boundingBox.max.y;
 const wheatFieldMat = makeBladeMat({
@@ -2710,7 +2840,7 @@ const sproutFieldMat = makeBladeMat({
 });
 
 const OAT_H = 0.86;
-const oatTuftGeo = makeTuftGeo(OAT_H, 8, 0.17, 0.20, 0.021, 0.42);
+const oatTuftGeo = makeTuftGeo(OAT_H, 8, 0.17, 0.20, 0.04, 0.42);
 oatTuftGeo.computeBoundingBox();
 const oatFieldMat = makeBladeMat({
   tuftH: oatTuftGeo.boundingBox.max.y, bot: '#4a5520', top: '#d3dc84', sway: 0.26,
@@ -2791,7 +2921,7 @@ function buildLakeSurface(l) {
 // Herbe d'une TUILE de 20 m : mesh instancié autonome, seedé sur (tx,tz) →
 // l'herbe repousse identique quand on revient sur une zone déchargée.
 function buildGrassTile(tx, tz) {
-  if (!showGrass) return null; // herbe désactivée dans les paramètres
+  if (!showGrass) return [null, null, null, null]; // herbe désactivée dans les paramètres
   const originX = tx * GRASS_TILE;
   const originZ = tz * GRASS_TILE;
   const rng = mulberry32((tx * 73856093) ^ (tz * 19349663) ^ 0x9e3779b9);
@@ -2949,7 +3079,7 @@ function buildGrassTile(tx, tz) {
     m.userData.full = list.length;
     m.count = list.length;
     m.castShadow = false;
-    m.receiveShadow = false;
+    m.receiveShadow = true; // les ombres des arbres doivent tomber SUR l'herbe, qui couvre tout le sol
     m.frustumCulled = true;
     return m;
   };
@@ -3025,6 +3155,7 @@ function addInstances(group, geo, mat, items, shadow, vegOut) {
     im.setColorAt(i, items[i].c || cWhite);
   }
   im.castShadow = shadow;
+  if (geo.userData.leafDepth) im.customDepthMaterial = LEAF_DEPTH_MAT;
   group.add(im);
   if (vegOut) {
     const xs = new Float32Array(items.length);
@@ -3067,6 +3198,19 @@ function buildChunk(cx, cz) {
     pos.setY(i, y);
   }
   geo.computeVertexNormals();
+  // Normales prises sur le relief CONTINU (normalAt) et non sur la seule
+  // maille du chunk : sinon les sommets de bordure, calculés d'un seul côté,
+  // dessinaient la grille des chunks en ombrage lisse. La jupe sous la piste
+  // garde ses normales locales (c'est elle qui creuse).
+  {
+    const nrm = geo.attributes.normal, nv = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      const wx = originX + pos.getX(i), wz = originZ + pos.getZ(i);
+      if (roadDist(wx, wz) < RIBBON_HALF + 0.5) continue;
+      normalAt(wx, wz, nv);
+      nrm.setXYZ(i, nv.x, nv.y, nv.z);
+    }
+  }
 
   const normals = geo.attributes.normal;
   const colors = new Float32Array(pos.count * 3);
@@ -3816,10 +3960,11 @@ export class ChunkManager {
       const cdx = gx * GRASS_TILE - x, cdz = gz * GRASS_TILE - z;
       const ddx = Math.max(0, Math.abs(cdx) - GRASS_TILE / 2);
       const ddz = Math.max(0, Math.abs(cdz) - GRASS_TILE / 2);
-      // Moyenne du point le plus proche et du centre : le seul point le plus
-      // proche accordait à toute la tuile la densité de son bord le plus
-      // favorable, soit une tuile de 20 m entière traitée comme sa lisière.
-      const frac = 0.5 * (grassFrac(Math.hypot(ddx, ddz)) + grassFrac(Math.hypot(cdx, cdz)));
+      // Densité du point le plus PROCHE = le maximum atteint dans la tuile :
+      // le shader enterre chaque touffe selon sa propre distance (densité
+      // continue, sans marche aux bords de tuile), le compte ne doit donc
+      // jamais couper une touffe que le shader voudrait montrer.
+      const frac = grassFrac(Math.hypot(ddx, ddz));
       for (const m of pair) {
         if (!m) continue;
         const c = Math.max(1, Math.round(m.userData.full * frac));

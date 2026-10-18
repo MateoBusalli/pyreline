@@ -45,6 +45,15 @@ const Z_AXIS = new THREE.Vector3(0, 0, 1);
 // voir en entier vaut mieux que de le perdre.
 const WATER_ORDER = 2.5;
 
+// ===== Efficacité d'une goutte de lance (rayon mouillé en m, eau déposée) =====
+// Mesuré en jeu, en suivant le front comme un joueur : à 1,4 m / 0,02, une
+// lance éteignait ~0,5 cellule par seconde pendant que le feu d'herbe en
+// gagnait 15 — arroser ne servait à rien. Une cellule en feu évapore 0,3/s et
+// ne s'éteint qu'au-delà de 0,55 (fire.douse) : le jet doit mouiller LARGE (le
+// jet éclate en pluie à l'impact) et beaucoup, sinon il ne bat pas la vapeur.
+const HOSE_R = 2.8;
+const HOSE_Q = 0.08;
+
 export class WaterSystem {
   constructor(scene) {
     // --- Gouttes : boules étirées le long de leur vitesse ---
@@ -320,7 +329,7 @@ export class WaterSystem {
       const remote = ty === 3 || ty === 4;
       if (ty === 0) { jx += x; jz += z; this.jetHits++; }
       else if (ty === 2) { bx += x; bz += z; this.dropHits++; }
-      if (this.fire) this.fire.douse(x, z, bomb ? 2.2 : 1.4, bomb ? 0.1 : 0.02, remote);
+      if (this.fire) this.fire.douse(x, z, bomb ? 2.2 : HOSE_R, bomb ? 0.1 : HOSE_Q, remote);
       this._spawnFoam(x, y + 0.04, z, bomb ? 2.2 : 1);
       if (Math.random() < (bomb ? 0.7 : 0.5)) {
         for (let s = 0; s < 2; s++) {

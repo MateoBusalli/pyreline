@@ -27,90 +27,62 @@ function ptOn(v, max, r) {
   return [CX + r * Math.sin(a), CY - r * Math.cos(a)];
 }
 
-// Cadran analogique réaliste de poids-lourd : cerclage graphite, cadran noir
-// rétroéclairé, zone rouge, graduations blanches, aiguille orange, afficheur
-// central. Générique (compteur de vitesse ET compte-tours) - `id` unique pour
-// que les dégradés SVG des deux jauges ne se marchent pas dessus.
-function buildGauge({ id, max, major, minor, redFrom, sub }) {
+// Cadran en APLATS, assorti au reste des interfaces : cadran papier cerclé
+// d'encre, zone rouge franche, graduations et chiffres à l'encre, aiguille
+// rouge contournée. Aucun dégradé ni reflet de verre. Générique (vitesse ET
+// compte-tours).
+const INK = '#2a1f3d', PAPER = '#fff6e3', RED = '#e5372a';
+const LABEL_FONT = '"Barlow Condensed", "Arial Narrow", sans-serif';
+function buildGauge({ max, major, minor, redFrom, sub }) {
   const svg = svgEl('svg', { viewBox: '0 0 180 184', class: 'gauge-svg' });
-  const defs = svgEl('defs', {}, svg);
-  // Cerclage graphite (métal sombre), reflet en haut
-  const bez = svgEl('linearGradient', { id: id + 'Bez', x1: 0, y1: 0, x2: 0.5, y2: 1 }, defs);
-  svgEl('stop', { offset: 0, 'stop-color': '#6e757c' }, bez);
-  svgEl('stop', { offset: 0.5, 'stop-color': '#31363c' }, bez);
-  svgEl('stop', { offset: 1, 'stop-color': '#14171a' }, bez);
-  // Cadran noir profond
-  const face = svgEl('radialGradient', { id: id + 'Face', cx: 0.5, cy: 0.4, r: 0.85 }, defs);
-  svgEl('stop', { offset: 0, 'stop-color': '#2a2f35' }, face);
-  svgEl('stop', { offset: 0.7, 'stop-color': '#14171b' }, face);
-  svgEl('stop', { offset: 1, 'stop-color': '#0a0c0e' }, face);
-  // Rétroéclairage chaud diffus près de l'échelle
-  const glow = svgEl('radialGradient', { id: id + 'Glow', cx: 0.5, cy: 0.5, r: 0.5 }, defs);
-  svgEl('stop', { offset: 0.62, 'stop-color': 'rgba(255,190,110,0)' }, glow);
-  svgEl('stop', { offset: 0.92, 'stop-color': 'rgba(255,190,110,0.16)' }, glow);
-  svgEl('stop', { offset: 1, 'stop-color': 'rgba(255,190,110,0)' }, glow);
-  const glass = svgEl('linearGradient', { id: id + 'Glass', x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
-  svgEl('stop', { offset: 0, 'stop-color': '#ffffff', 'stop-opacity': 0.16 }, glass);
-  svgEl('stop', { offset: 1, 'stop-color': '#ffffff', 'stop-opacity': 0 }, glass);
-  const clip = svgEl('clipPath', { id: id + 'Clip' }, defs);
-  svgEl('circle', { cx: CX, cy: CY, r: R + 4 }, clip);
 
-  // Boîtier
-  svgEl('circle', { cx: CX, cy: CY, r: R + 12, fill: `url(#${id}Bez)` }, svg);
-  svgEl('circle', { cx: CX, cy: CY, r: R + 5.5, fill: 'none', stroke: '#0b0d0f', 'stroke-width': 2 }, svg);
-  svgEl('circle', { cx: CX, cy: CY, r: R + 4, fill: `url(#${id}Face)` }, svg);
-  svgEl('circle', { cx: CX, cy: CY, r: R + 4, fill: `url(#${id}Glow)` }, svg);
+  // Boîtier : disque papier, gros cerclage d'encre
+  svgEl('circle', { cx: CX, cy: CY, r: R + 11, fill: PAPER, stroke: INK, 'stroke-width': 5 }, svg);
 
-  // Zone rouge (redFrom → max)
+  // Zone rouge (redFrom → max) : bande épaisse au bord du cadran
   if (redFrom != null) {
-    const [rx, ry] = ptOn(redFrom, max, R);
-    const [bx, by] = ptOn(max, max, R);
+    const RR = R + 2;
+    const [rx, ry] = ptOn(redFrom, max, RR);
+    const [bx, by] = ptOn(max, max, RR);
     const large = ((max - redFrom) / max) * SWEEP > 180 ? 1 : 0;
-    svgEl('path', { d: `M ${rx} ${ry} A ${R} ${R} 0 ${large} 1 ${bx} ${by}`, fill: 'none', stroke: '#c2352a', 'stroke-width': 5 }, svg);
+    svgEl('path', { d: `M ${rx} ${ry} A ${RR} ${RR} 0 ${large} 1 ${bx} ${by}`, fill: 'none', stroke: RED, 'stroke-width': 10 }, svg);
   }
 
   // Graduations mineures + majeures chiffrées
   for (let v = 0; v <= max + 1e-6; v += minor) {
     const isMajor = Math.abs(v / major - Math.round(v / major)) < 1e-6;
-    const inRed = redFrom != null && v >= redFrom - 1e-6;
-    const [x1, y1] = ptOn(v, max, isMajor ? 60 : 65);
-    const [x2, y2] = ptOn(v, max, 71);
+    const [x1, y1] = ptOn(v, max, isMajor ? 57 : 64);
+    const [x2, y2] = ptOn(v, max, 72);
     svgEl('line', {
-      x1, y1, x2, y2,
-      stroke: inRed ? '#ff6a52' : isMajor ? '#eef2f5' : '#8b949c',
-      'stroke-width': isMajor ? 2.6 : 1.2,
+      x1, y1, x2, y2, stroke: INK,
+      'stroke-width': isMajor ? 3.4 : 1.8, 'stroke-linecap': 'round',
     }, svg);
     if (isMajor) {
-      const [tx, ty] = ptOn(v, max, 47);
+      const [tx, ty] = ptOn(v, max, 44);
       svgEl('text', {
-        x: tx, y: ty + 3.6, fill: inRed ? '#ff8b76' : '#dfe6ec', 'font-size': 11, 'font-weight': 700,
-        'text-anchor': 'middle', 'font-family': 'Segoe UI, system-ui, sans-serif',
+        x: tx, y: ty + 5, fill: INK, 'font-size': 15, 'font-weight': 800,
+        'text-anchor': 'middle', 'font-family': LABEL_FONT,
       }, svg).textContent = Math.round(v);
     }
   }
 
   // Afficheur central (vitesse chiffrée ou rapport engagé) + sous-titre
   const digital = svgEl('text', {
-    x: CX, y: 128, fill: '#ffce7a', 'font-size': 18, 'font-weight': 700,
-    'text-anchor': 'middle', 'font-family': 'Consolas, monospace',
+    x: CX, y: 134, fill: INK, 'font-size': 26, 'font-weight': 800,
+    'text-anchor': 'middle', 'font-family': LABEL_FONT,
   }, svg);
   svgEl('text', {
-    x: CX, y: 145, fill: '#93a0a8', 'font-size': 8.5, 'letter-spacing': 1,
-    'text-anchor': 'middle', 'font-family': 'Segoe UI, system-ui, sans-serif',
-  }, svg).textContent = sub;
+    x: CX, y: 151, fill: '#5a4b73', 'font-size': 11, 'font-weight': 600, 'letter-spacing': 1.5,
+    'text-anchor': 'middle', 'font-family': LABEL_FONT,
+  }, svg).textContent = sub.toUpperCase();
 
-  // Aiguille orange + moyeu chromé
+  // Aiguille rouge contournée d'encre + moyeu
   const needle = svgEl('g', { transform: `translate(${CX},${CY}) rotate(${A0})` }, svg);
-  svgEl('polygon', { points: '0,12 3.2,4 -3.2,4', fill: '#7a1e12' }, needle);
-  svgEl('polygon', { points: '0,-58 2.7,6 -2.7,6', fill: '#ff5a2a' }, needle);
-  svgEl('circle', { cx: 0, cy: 0, r: 6.5, fill: '#1b1e22', stroke: '#5a636b', 'stroke-width': 1.5 }, needle);
-  svgEl('circle', { cx: 0, cy: 0, r: 2.2, fill: '#c7ced4' }, needle);
-
-  // Reflet de verre
-  svgEl('ellipse', {
-    cx: CX, cy: CY - 26, rx: 60, ry: 38, fill: `url(#${id}Glass)`,
-    'clip-path': `url(#${id}Clip)`, 'pointer-events': 'none',
-  }, svg);
+  svgEl('polygon', {
+    points: '0,-62 4.5,8 -4.5,8', fill: RED, stroke: INK, 'stroke-width': 2, 'stroke-linejoin': 'round',
+  }, needle);
+  svgEl('circle', { cx: 0, cy: 0, r: 8, fill: INK }, needle);
+  svgEl('circle', { cx: 0, cy: 0, r: 2.6, fill: PAPER }, needle);
 
   return { svg, needle, digital };
 }
@@ -206,7 +178,7 @@ export class Hud {
     this.dash = dash;
 
     // Compteur de vitesse
-    const spd = buildGauge({ id: 'spd', max: 120, major: 20, minor: 10, redFrom: 100, sub: 'km/h' });
+    const spd = buildGauge({ max: 120, major: 20, minor: 10, redFrom: 100, sub: 'km/h' });
     this.speedNeedle = spd.needle;
     this.speedDigital = spd.digital;
     const spdWrap = document.createElement('div');
@@ -260,7 +232,7 @@ export class Hud {
     this.lampFire = warn.querySelector('.lamp.fire');
 
     // Compte-tours (rapport engagé au centre)
-    const tac = buildGauge({ id: 'tac', max: 4, major: 1, minor: 0.5, redFrom: 3, sub: 'tr/min ×1000' });
+    const tac = buildGauge({ max: 4, major: 1, minor: 0.5, redFrom: 3, sub: 'tr/min × 1000' });
     this.tachNeedle = tac.needle;
     this.tachDigital = tac.digital;
     const tacWrap = document.createElement('div');
@@ -395,13 +367,6 @@ export class Hud {
     // VTP : ni lance ni torche, mais la porte coulissante (O).
     if (s.vehicle === 'pickup') {
       r.push(['Clic D (tenir)', 'torche : contre-feu']);
-    } else if (s.vehicle === 'van') {
-      r.push(['Clic D', s.troopsOut ? "rappeler les agents" : 'déployer les agents']);
-      if (s.troopsOut) {
-        r.push(['Maj + Clic G', 'déplacer les agents']);
-        r.push(['Clic D glissé', "désigner l'objectif"]);
-        r.push(['M', s.squadFiring ? 'cesser le feu' : 'ouvrir le feu']);
-      }
     } else if (s.vehicle === 'vtp') {
       r.push(['Clic D', s.troopsOut ? "rappeler l'équipe au sol" : "déployer l'équipe au sol"]);
       if (s.troopsOut) {
@@ -415,7 +380,7 @@ export class Hud {
       // dans l'axe du regard, pas au curseur.
       r.push(['Clic D (tenir)', s.fps ? "viser dans l'axe du regard" : 'viser la lance']);
     }
-    if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp' && s.vehicle !== 'van' && s.vehicle !== 'ambu') r.push(['Clic G', 'arroser']);
+    if (s.aiming && s.vehicle !== 'pickup' && s.vehicle !== 'vtp' && s.vehicle !== 'ambu') r.push(['Clic G', 'arroser']);
     // R fait « rappel » quand on tient A/E (montré sur le talkie) ; sinon il
     // remet le camion sur le chemin
     if (!(s.convoyActive && s.escortHeld)) r.push(['R', 'retour au chemin']);

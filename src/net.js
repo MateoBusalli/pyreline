@@ -21,6 +21,7 @@ import { wrapAngle } from './ai.js';
 import { jetElevation } from './water.js';
 import { CanadairGhost } from './canadair.js';
 import { HeliGhost } from './heli.js';
+import { toVolumeLayer } from './volpass.js';
 
 const SEND_HZ = 12;      // cadence d'envoi de notre état
 const STALE_MS = 6000;   // plus de nouvelles : camion masqué (pas supprimé)
@@ -100,8 +101,9 @@ function randomCode() {
 // Codes de modèle des unités auxiliaires (bits 4-6 des flags, voir _sendAux)
 // Codes INDEXÉS sur le réseau : on n'ajoute qu'À LA FIN, jamais au milieu —
 // un client d'une version antérieure décoderait sinon tous les véhicules de
-// travers.
-const MODEL_CODES = ['ccf', 'pickup', 'vtp', 'ambu', 'van'];
+// travers. (Le code 4 fut celui du van banalisé, retiré : un vieux client qui
+// l'enverrait encore est décodé en CCF par codeModel.)
+const MODEL_CODES = ['ccf', 'pickup', 'vtp', 'ambu'];
 const modelCode = (m) => Math.max(0, MODEL_CODES.indexOf(m));
 const codeModel = (c) => MODEL_CODES[c] || 'ccf';
 
@@ -177,6 +179,7 @@ export class Multiplayer {
         map: tex, transparent: true, depthWrite: false, depthTest: false,
       }));
       rp.label.renderOrder = 900;
+      toVolumeLayer(rp.label); // lisible à travers flammes et fumée (volpass.js)
       rp.label.scale.set(3.4, 0.85, 1);
       this.scene.add(rp.label);
     }
@@ -735,11 +738,11 @@ export class Multiplayer {
     // Icône « équipiers » dessinée dans le style des curseurs cosy du jeu :
     // crème sur liseré brun chaud, coéquipier en retrait légèrement ombré
     btn.innerHTML = `<svg viewBox="0 0 32 32" aria-hidden="true">
-      <g stroke="#6b4f37" stroke-width="2.2" stroke-linejoin="round">
-        <circle cx="21.5" cy="11.6" r="4.4" fill="#e6d3ae"/>
-        <path d="M14.8 26.6 a6.8 6 0 0 1 13.6 0 Z" fill="#e6d3ae"/>
-        <circle cx="11" cy="13" r="5.1" fill="#fff3dd"/>
-        <path d="M3.5 28.2 a7.5 6.6 0 0 1 15 0 Z" fill="#fff3dd"/>
+      <g stroke="#2a1f3d" stroke-width="2.4" stroke-linejoin="round">
+        <circle cx="21.5" cy="11.6" r="4.4" fill="#ffcf33"/>
+        <path d="M14.8 26.6 a6.8 6 0 0 1 13.6 0 Z" fill="#ffcf33"/>
+        <circle cx="11" cy="13" r="5.1" fill="#e5372a"/>
+        <path d="M3.5 28.2 a7.5 6.6 0 0 1 15 0 Z" fill="#e5372a"/>
       </g>
     </svg>`;
     btn.title = 'Multijoueur';

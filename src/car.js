@@ -2,41 +2,32 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { heightAt, slopeAt, roadDist, roadCenterX, TRAIL_HALF } from './terrain.js';
 
-// Mode nuit global (pose par l'ambiance) : phares allumes, feux de position
-// plus vifs, halos de gyros bien visibles au sol
+
 let NIGHT = false;
 export function setNightLights(v) { NIGHT = v; }
 
 
-// Physique arcade : vitesse 2D avant/latéral, braquage modèle bicyclette.
 const ACCEL = 22;
 const BRAKE = 34;
-const MAX_SPEED = 60;         // asymptote ; pointe réelle ~80 km/h (frein aéro)
+const MAX_SPEED = 65;         
 const DRAG = 0.4;
 const WHEELBASE = 3.7;
-const STEER_MAX = 0.64;       // lock un peu plus franc → rayon de braquage plus court à basse vitesse
-const STEER_FALLOFF = 0.085;  // le lock se referme un chouïa moins vite avec la vitesse
+const STEER_MAX = 0.64;       
+const STEER_FALLOFF = 0.085;  
 const YAW_MAX = 1.7;
 const GRAVITY = 16;
 
-const GRIP_TRAIL = 7.5;       // piste : plus d'accroche latérale → placement net
-const GRIP_GRASS = 5.6;       // hors-piste : moins de glisse molle (précision) sans tuer le dérapage
+const GRIP_TRAIL = 7.5;       
+const GRIP_GRASS = 5.6;       
 const GRIP_HANDBRAKE = 2;
 
-// Boîte de vitesses AUTOMATIQUE : vitesse (m/s) atteinte au régime max de
-// chaque rapport. On passe au supérieur près de la zone rouge, on rétrograde
-// quand le régime retombe. Le dernier rapport dépasse un peu MAX_SPEED pour ne
-// pas taper la butée en pointe.
-const GEAR_VMAX = [7, 12.5, 19, 26, 34];
-const GEAR_IDLE = 0;      // régime affiché à l'arrêt : aiguille au repos (0)
 
-// Suspension de caisse : ressort sous-amorti (ça tangue un peu puis se pose),
-// les roues suivent le sol exactement et absorbent le petit relief
-const SUSP_K = 90;        // raideur
-const SUSP_C = 13;        // amortissement (critique ≈ 19 → léger rebond)
-// Débattement max de la caisse autour du sol moyen : calé sous le débattement
-// visuel des roues (0.28) - au-delà elles pendaient dans le vide ou
-// s'enterraient dans la piste
+const GEAR_VMAX = [7, 12.5, 19, 26, 34];
+const GEAR_IDLE = 0;
+
+const SUSP_K = 90;        
+const SUSP_C = 13;        
+
 const SUSP_TRAVEL = 0.22;
 
 const WHEEL_R = 0.62;
@@ -44,15 +35,13 @@ const WHEEL_X = 1.2;
 const WHEEL_Z = 1.95;
 const LIFT = 0.35;
 
-// --- Aides géométrie partagées par les constructeurs de véhicules ---
 const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
 const rbox = (w, h, d, r = 0.06) => new RoundedBoxGeometry(w, h, d, 2, r);
 const cylX = (r, h, s = 16) => { const g = new THREE.CylinderGeometry(r, r, h, s); g.rotateZ(Math.PI / 2); return g; };
 const cylY = (r, h, s = 16) => new THREE.CylinderGeometry(r, r, h, s);
 const cylZ = (r, h, s = 16) => { const g = new THREE.CylinderGeometry(r, r, h, s); g.rotateX(Math.PI / 2); return g; };
 
-// Hachures jaune/rouge réglementaires (texture générée) - une par véhicule,
-// pour pouvoir libérer la texture quand le mesh est remplacé
+
 function makeChevronMat() {
   const chevCanvas = document.createElement('canvas');
   chevCanvas.width = 256; chevCanvas.height = 128;
@@ -71,12 +60,7 @@ function makeChevronMat() {
   return new THREE.MeshStandardMaterial({ map: chevronTex, roughness: 0.5 });
 }
 
-// --- Matériaux PARTAGÉS par toute la flotte (créés UNE fois au chargement du
-// module). Quand le renderer re-hash les matériaux (changement du nombre de
-// lumières), il n'en traverse plus qu'une vingtaine au lieu de centaines
-// (chaque camion créait son propre jeu) : mini-freezes en moins, mémoire en
-// moins. SEULS les matériaux animés PAR UNITÉ restent créés par véhicule :
-// optiques (makeLampMats) et signalisation (makeBeaconMats).
+
 const M_SHARED = (color, o = {}) => new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.6, ...o });
 const SHARED = {
   red: M_SHARED('#d81f27', { roughness: 0.5 }),
@@ -93,23 +77,11 @@ const SHARED = {
   amber: M_SHARED('#ffe08a', { emissive: '#ffcf5a', emissiveIntensity: 0.8 }),
   whiteLens: M_SHARED('#f2f5f7', { emissive: '#dfe7ec', emissiveIntensity: 0.4 }),
   cream: M_SHARED('#e8e0cd', { roughness: 0.7 }), // tuyau enroulé écru
-  // Van banalise : tole NOIRE, sans marquage. Un peu moins rugueuse que le
-  // reste pour qu'elle accroche la lumiere - un noir mat absorbe tout et la
-  // caisse se lit alors comme une silhouette plate.
-  // GRAPHITE, pas noir. Un vrai noir se confond avec les garnitures d'arches et
-  // de pneus — qui couvrent une bonne part de la silhouette — et la caisse ne se
-  // lit plus que comme une découpe. Le van reste sombre et discret, mais ses
-  // volumes ressortent.
-  vanBody: M_SHARED('#454b55', { roughness: 0.42 }),
-  vanBodyDark: M_SHARED('#2a2e35', { roughness: 0.5 }),
   blackDS: M_SHARED('#16171a', { roughness: 0.9, side: THREE.DoubleSide }),
   glassDS: M_SHARED('#2b3a46', { roughness: 0.15, metalness: 0.4, emissive: '#39505f', emissiveIntensity: 0.18, side: THREE.DoubleSide }),
 };
 
-// Optiques animées PAR UNITÉ (phares/stop/recul pilotés par Car.update -
-// partagées, freiner allumerait les feux de toute la flotte). Le feu de
-// recul reste SÉPARÉ des manomètres/optiques statiques (whiteLens), sinon
-// la marche arrière allumait aussi les cadrans de la pompe.
+
 function makeLampMats() {
   return {
     lens: M_SHARED('#fff6d9', { emissive: '#fff0c0', emissiveIntensity: 0.55 }),
@@ -118,25 +90,15 @@ function makeLampMats() {
   };
 }
 
-// Hachures réglementaires : une seule texture pour toute la flotte
 let _chevronShared = null;
 function sharedChevronMat() {
   if (!_chevronShared) _chevronShared = makeChevronMat();
   return _chevronShared;
 }
 
-// HORLOGE DE SIGNALISATION, partagée par TOUS les véhicules. Elle était prise
-// sur le `_time` de chaque camion : or les renforts ne sont pas mis à jour tant
-// que le convoi est rangé, leur horloge prenait donc du retard et ne le
-// rattrapait jamais - gyros et rampes flashaient chacun dans son coin. Avec une
-// horloge unique, l'unité clignote comme un seul homme. Avancée une fois par
-// image depuis main.js.
 let beaconT = 0;
 export function updateBeaconClock(dt) { beaconT += dt; }
 
-// Matériaux de signalisation (gyros, lightbar, LEDs) : créés PAR véhicule,
-// chaque unité anime ses propres intensités. Lentilles opaques givrées -
-// l'animation vient du capot entier qui s'illumine, pas de LEDs visibles.
 function makeBeaconMats() {
   const frosted = () => new THREE.MeshStandardMaterial({
     color: '#2d4a7d', roughness: 0.8, emissive: '#4d8dff', emissiveIntensity: 0.04,
@@ -155,19 +117,10 @@ function makeBeaconMats() {
   };
 }
 
-// --- PARITÉ D'ÉCLAIRAGE. three.js recompile TOUS les matériaux dès que le
-// nombre de lumières visibles change - et le compte est suivi PAR TYPE
-// (NUM_SPOT_LIGHTS / NUM_POINT_LIGHTS sont des defines de shader). Un modèle
-// avec moins de projecteurs qu'un autre provoquait donc un gros freeze à
-// chaque changement de véhicule (l'ambulance en a 6, les autres 4).
-// On complète ici chaque modèle jusqu'au budget commun avec des lumières
-// INERTES (intensité 0) rangées dans beacons.pads - update() n'y touche
-// jamais, et stripRealLights les retire comme les autres.
 const SPOT_BUDGET = 6;  // projecteurs par carrosserie (hors phares _spot)
 const POINT_BUDGET = 1; // le pick-up porte en plus la lampe de sa torche
 function addLightParity(parent, beacons) {
   beacons.pads = [];
-  // Ce qui est DÉJÀ posé sur la carrosserie (torche du pick-up comprise)
   let ns = 0;
   let np = 0;
   parent.traverse((o) => {
@@ -187,10 +140,6 @@ function addLightParity(parent, beacons) {
   }
 }
 
-// Lance incendie articulée partagée par tous les véhicules : col de cygne
-// fluide. Base fixe (bride boulonnée) → pivot d'azimut (colonne + volant) →
-// pivot d'élévation (boucle + fût + buse). Le jeu oriente les deux pivots vers
-// le point visé, et l'eau part du repère `tip` au bout de la buse.
 function buildMonitor({ red, yellow, black, dark }) {
   const monitor = new THREE.Group();
   const part = (geo, mat, x, y, z, rot, parent = monitor) => {
@@ -200,21 +149,18 @@ function buildMonitor({ red, yellow, black, dark }) {
     parent.add(m);
     return m;
   };
-  // Base fixe : bride ronde + embase + boulons
   part(cylY(0.15, 0.03, 16), red, 0, 0.015, 0);
   part(cylY(0.09, 0.06, 12), red, 0, 0.05, 0);
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
     part(cylY(0.016, 0.045, 6), dark, Math.cos(a) * 0.115, 0.02, Math.sin(a) * 0.115);
   }
-  // Pivot d'azimut : colonne, bague laiton, grand volant
   const yawG = new THREE.Group();
   monitor.add(yawG);
   part(cylY(0.05, 0.2, 10), red, 0, 0.16, 0, null, yawG);
   part(cylY(0.062, 0.04, 12), yellow, 0, 0.25, 0, null, yawG);
   part(cylX(0.065, 0.026, 12), black, -0.08, 0.15, 0, null, yawG);
   part(cylX(0.018, 0.05, 8), black, -0.065, 0.15, 0, null, yawG);
-  // Pivot d'élévation en tête de colonne : boucle du monitor + fût + buse
   const pitchG = new THREE.Group();
   pitchG.position.y = 0.27;
   yawG.add(pitchG);
@@ -232,13 +178,9 @@ function buildMonitor({ red, yellow, black, dark }) {
   pitchG.add(tube);
   part(cylZ(0.065, 0.05, 12), black, 0.1, 0.11, 0.25, [-0.53, 0, 0], pitchG); // bague déflecteur
   part(cylZ(0.052, 0.14, 12), black, 0.1, 0.17, 0.35, [-0.53, 0, 0], pitchG); // buse noire
-  // Volant d'élévation, calé contre le fût comme celui d'azimut l'est contre
-  // la colonne. Il était posé à x = 0,17 : soit AU CENTRE de la boucle, hors
-  // d'atteinte du tube (dont le rayon extérieur plafonne à 0,15) - un disque
-  // noir qui flottait tout seul à côté de la lance.
+
   part(cylX(0.014, 0.05, 8), black, 0.055, 0.01, 0, null, pitchG);            // moyeu
   part(cylX(0.045, 0.024, 10), black, 0.075, 0.01, 0, null, pitchG);          // petit volant
-  // Bout de buse : d'ici part l'eau, +Z aligné sur le jet
   const tip = new THREE.Object3D();
   tip.position.set(0.1, 0.205, 0.41);
   tip.rotation.x = -0.53;
@@ -246,8 +188,7 @@ function buildMonitor({ red, yellow, black, dark }) {
   return { base: monitor, yaw: yawG, pitch: pitchG, tip };
 }
 
-// Libère géométries, matériaux et textures d'un mesh retiré de la scène
-// (changement de modèle de véhicule à chaud)
+
 function disposeTree(root) {
   const mats = new Set();
   root.traverse((o) => {
@@ -262,8 +203,6 @@ function disposeTree(root) {
   }
 }
 
-// CCF medium-poly : volumes en RoundedBox (coins chanfreinés), tubes 16 segments,
-// puits de roue fermés. Repère : +Z avant, +X droite, +Y haut.
 function buildTruckMesh() {
   const truck = new THREE.Group();
   const bodyG = new THREE.Group();
@@ -282,7 +221,6 @@ function buildTruckMesh() {
     return m;
   };
 
-  // --- Hachures jaune/rouge ---
   const chevronMat = sharedChevronMat();
   const addChevron = (w, h, x, y, z, rotY = 0) => {
     const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), chevronMat);
@@ -291,7 +229,6 @@ function buildTruckMesh() {
     bodyG.add(p);
   };
 
-  // ===== CHÂSSIS & DESSOUS PLEIN =====
   add(rbox(2.06, 0.44, 6.3, 0.05), dark, 0, 0.55, 0.05);
   const axle = cylX(0.13, 2.3, 12);
   for (const az of [WHEEL_Z, -WHEEL_Z]) {
@@ -299,44 +236,34 @@ function buildTruckMesh() {
     add(cylY(0.24, 0.36, 10), steelDark, 0, WHEEL_R - LIFT, az);
   }
   add(cylZ(0.08, 3.6, 10), steelDark, 0, WHEEL_R - LIFT, 0);
-  // Puits de roue fermés : parois larges, jointives avec la voûte des ailes
   for (const wz of [WHEEL_Z, -WHEEL_Z]) {
     add(box(0.5, 0.95, 1.9), black, -0.72, 0.75, wz, null, false);
     add(box(0.5, 0.95, 1.9), black, 0.72, 0.75, wz, null, false);
   }
-  // Coffres d'équipement pleine hauteur entre les essieux
   add(rbox(0.55, 0.75, 2.0, 0.05), dark, -0.78, 0.75, 0.0);
   add(rbox(0.55, 0.75, 2.0, 0.05), dark, 0.78, 0.75, 0.0);
-  // Jupes sous cabine et sous citerne : rouges à l'extérieur (carrosserie),
-  // l'intérieur des puits de roue reste noir
+
   add(rbox(2.26, 0.45, 0.3, 0.04), red, 0, 0.92, 3.0, null, false);
   add(rbox(2.26, 0.45, 0.42, 0.04), red, 0, 0.92, 0.86, null, false);
   add(rbox(2.26, 0.4, 1.22, 0.05), red, 0, 0.95, -0.46, null, false);
   add(rbox(2.26, 0.4, 0.34, 0.05), red, 0, 0.95, -3.0, null, false);
-  // Bas de caisse continu : raccords rouges entre les jupes et les arches -
-  // la ligne rouge court sous les portes, seule l'ouverture de roue reste noire
+
   for (const s of [-1, 1]) {
     for (const cz of [1.0, 2.88, -1.0, -2.88]) {
       add(rbox(0.07, 0.45, 0.32, 0.02), red, s * 1.12, 0.92, cz, null, false);
     }
   }
-  // Bloc technique cabine/citerne + échappement fixé dessus
   add(rbox(1.9, 1.1, 0.48, 0.05), dark, 0, 1.6, 0.4);
-  // Échappement vertical : sorti sur le flanc du bloc technique (plus enterré
-  // dedans), tube droit + garde-chaleur, embout sombre, brides de fixation
+
   add(cylY(0.06, 1.3, 12), steelDark, 1.03, 1.55, 0.4);
   add(cylY(0.095, 1.05, 12), steel, 1.03, 1.45, 0.4);
   add(cylY(0.065, 0.08, 12), dark, 1.03, 2.18, 0.4, null, false); // embout
   add(box(0.12, 0.08, 0.1), dark, 0.98, 1.85, 0.4, null, false);  // brides vers le bloc
   add(box(0.12, 0.08, 0.1), dark, 0.98, 1.1, 0.4, null, false);
 
-  // ===== CABINE DOUBLE : un seul volume arrondi (pas d'effet « couvercle ») =====
   add(rbox(2.3, 1.66, 2.5, 0.1), red, 0, 1.93, 1.9);
-  // Avant monobloc : nez + pente de pare-brise extrudés d'une seule pièce
-  // avec chanfrein - le pare-brise est une facette du corps, pas un ajout.
   {
     const prof = new THREE.Shape();
-    // shapeX = -z (le rotateY(π/2) qui suit inverse l'axe)
     prof.moveTo(-3.02, 0.75);   // arrière-bas, noyé dans la cabine
     prof.lineTo(-3.29, 0.75);   // bas du nez
     prof.lineTo(-3.29, 1.72);   // haut du nez
@@ -1149,33 +1076,16 @@ const V_WHEEL_R = 0.46;
 const V_WHEEL_X = 0.98;
 const V_WHEEL_Z = 1.72;
 
-// FOURGON : caisse commune au VTP pompiers et au VAN BANALISE. Les deux
-// partagent tout — silhouette, portes avant decoupees, porte coulissante
-// gauche fonctionnelle, arriere a deux battants — et ne different que par deux
-// axes, passes en options :
-//
-//   plain   : livree unie. Plus de rouge, de pavillon blanc, de liseres jaunes
-//             ni de chevrons ; les gyrophares de toit disparaissent, seules
-//             restent les LED noyees dans la calandre et les coins arriere.
-//             C'est exactement ce qui distingue un vehicule banalise.
-//   compact : caisse RACCOURCIE. On ne reecrit pas les 400 cotes de la caisse :
-//             on comprime le groupe de carrosserie en Z. Les roues, les arches
-//             et les passages de roue vivent sur `truck` (pas sur bodyG), donc
-//             ils restent parfaitement ronds — on se contente de rapprocher
-//             l'empattement du meme facteur. La course de la porte coulissante
-//             suit toute seule : elle est exprimee dans le repere LOCAL de la
-//             caisse, donc deja mise a l'echelle.
-function buildVanBody(opts = {}) {
-  const plain = !!opts.plain;
-  const zSc = opts.compact ? 0.87 : 1;
-  const wheelZ = V_WHEEL_Z * zSc;
+// VTP POMPIERS : fourgon à portes avant découpées, porte coulissante gauche
+// fonctionnelle, arrière à deux battants. La caisse est reprise par
+// l'ambulance (voir plus bas).
+function buildVtpMesh() {
+  const wheelZ = V_WHEEL_Z;
   const truck = new THREE.Group();
   const bodyG = new THREE.Group();
   truck.add(bodyG);
 
-  const { yellow, black, dark, cabin, glass, glassLit, steel, steelDark, white, amber } = SHARED;
-  const body = plain ? SHARED.vanBody : SHARED.red;
-  const bodyDark = plain ? SHARED.vanBodyDark : SHARED.redDark;
+  const { red: body, redDark: bodyDark, yellow, black, dark, cabin, glass, glassLit, steel, steelDark, white, amber } = SHARED;
   const { lens, redLens, revLens } = makeLampMats();
 
   const add = (geo, mat, x, y, z, rot, shadow = true) => {
@@ -1255,7 +1165,7 @@ function buildVanBody(opts = {}) {
     add(box(0.05, 0.62, 0.48), glass, sx * 1.095, 1.84, 0.74, null, false);  // vitre
     add(rbox(0.05, 0.04, 0.18, 0.01), steel, sx * 1.1, 1.3, 0.48, null, false); // poignée
     // Segment de bande jaune CONTENU dans la porte (z 0.34 → 1.15)
-    if (!plain) add(box(0.02, 0.1, 0.74), yellow, sx * 1.082, 0.98, 0.74, null, false);
+    add(box(0.02, 0.1, 0.74), yellow, sx * 1.082, 0.98, 0.74, null, false);
     // Rétroviseurs
     add(box(0.16, 0.03, 0.04), dark, sx * 1.08, 2.04, 1.5, null, false);
     add(rbox(0.1, 0.3, 0.08, 0.02), dark, sx * 1.18, 2.0, 1.52);
@@ -1297,7 +1207,7 @@ function buildVanBody(opts = {}) {
     p(box(0.06, 0.7, 1.02), black, -0.04, 1.84, 0, false);       // cadre de vitre (haute)
     p(box(0.05, 0.62, 0.94), glass, -0.055, 1.84, 0, false);     // vitre
     p(rbox(0.05, 0.04, 0.2, 0.01), steel, -0.06, 1.3, 0.5, false); // poignée CÔTÉ AVANT
-    if (!plain) p(box(0.02, 0.1, 1.3), yellow, -0.045, 0.98, 0, false); // segment de bande jaune (suit la porte)
+    p(box(0.02, 0.1, 1.3), yellow, -0.045, 0.98, 0, false);      // segment de bande jaune (suit la porte)
     p(box(0.05, 0.1, 0.16), dark, -0.012, 0.74, 0.5, false);     // galets bas
     p(box(0.05, 0.1, 0.16), dark, -0.012, 0.74, -0.5, false);
     bodyG.add(g);
@@ -1334,14 +1244,11 @@ function buildVanBody(opts = {}) {
 
   // ===== LIVRÉE & RELIEF DE PAVILLON : toit blanc SURÉLEVÉ, nervures,
   // gouttières, casquette de pare-brise, liseré jaune, feu stop =====
-  const chevronMat = plain ? null : sharedChevronMat();
-  // Gouttières : elles font partie de la CAISSE, pas de la livrée — le van
-  // banalisé les garde. Tout le reste (pavillon blanc, nervures, liseré jaune,
-  // casquette, hachures de capot) est du marquage pompier et saute.
+  const chevronMat = sharedChevronMat();
   for (const s of [-1, 1]) {
     add(cylZ(0.028, 3.8, 8), steelDark, s * 1.05, 2.46, -0.72, null, false); // gouttière
   }
-  if (!plain) {
+  {
     add(rbox(2.0, 0.1, 3.9, 0.05), white, 0, 2.57, -0.72);   // pavillon blanc en relief (coiffe la caisse)
     for (const rx of [-0.66, -0.22, 0.22, 0.66]) {           // nervures embouties du toit
       add(rbox(0.09, 0.05, 3.4, 0.02), white, rx, 2.64, -0.78, null, false);
@@ -1361,7 +1268,7 @@ function buildVanBody(opts = {}) {
   // ===== RELIEF DE FLANC (caisse à ±1.04 : tout est posé au-delà de ±1.05)
   // Bande jaune rétroréfléchissante pleine longueur (les portes portent leur
   // propre segment), moulure haute, répétiteurs, réflecteurs, trappe =====
-  if (!plain) {
+  {
     add(box(0.02, 0.1, 4.2), yellow, 1.052, 0.98, -0.42, null, false);        // bande jaune basse (flanc droit, continue)
     // À gauche la bande SAUTE l'ouverture de la porte coulissante (sinon un
     // tronçon flotte devant le renfoncement quand la porte est ouverte)
@@ -1407,10 +1314,8 @@ function buildVanBody(opts = {}) {
     add(rbox(0.74, 1.58, 0.06, 0.03), body, cx, 1.62, -2.75);                // panneau (bas relevé au-dessus du pare-chocs)
     add(box(0.6, 0.44, 0.04), black, cx, 1.98, -2.78, null, false);          // cadre de vitre
     add(box(0.52, 0.36, 0.04), glass, cx, 1.98, -2.80, null, false);         // vitre
-    if (!plain) {
-      add(box(0.66, 0.09, 0.02), yellow, cx, 1.5, -2.78, null, false);       // bande jaune propre au battant
-      add(new THREE.BoxGeometry(0.62, 0.4, 0.04), chevronMat, cx, 1.24, -2.79, null, false); // hachures
-    }
+    add(box(0.66, 0.09, 0.02), yellow, cx, 1.5, -2.78, null, false);         // bande jaune propre au battant
+    add(new THREE.BoxGeometry(0.62, 0.4, 0.04), chevronMat, cx, 1.24, -2.79, null, false); // hachures
     add(rbox(0.05, 0.05, 0.14, 0.01), steel, s * 0.10, 1.66, -2.81, null, false); // poignée courte au joint
     for (const hy of [2.16, 1.04]) add(box(0.06, 0.16, 0.07), steelDark, s * 0.81, hy, -2.73, null, false); // charnières
   }
@@ -1433,24 +1338,18 @@ function buildVanBody(opts = {}) {
     add(box(0.08, 0.07, 0.1), steelDark, s * 0.74, 0.46, 2.74, null, false); // crochet de remorquage
   }
   add(box(0.9, 0.05, 0.16), dark, 0, 0.44, 2.72, null, false);              // marchepied de calandre
-  // UNE seule antenne fouet, sur le pavillon blanc. Le van banalise n'en a
-  // pas : une antenne de service sur un toit nu, c'est le detail qui trahit.
-  if (!plain) add(cylY(0.012, 0.42, 6), dark, 0.6, 2.78, -1.3, null, false);
+  // UNE seule antenne fouet, sur le pavillon blanc
+  add(cylY(0.012, 0.42, 6), dark, 0.6, 2.78, -1.3, null, false);
 
   // ===== SIGNALISATION : gyros bleus CENTRÉS sur le pavillon + LEDs =====
   const bm = makeBeaconMats();
   const { domeMat, rotorMat, ledMatA, ledMatB } = bm;
   const beacons = { rotors: [], lights: [], mirrors: [], ...bm };
-  // Gyros à mi-chemin entre l'ancien (minuscule) et le gabarit CCF. Le VTP en
-  // porte deux, centrés sur son pavillon blanc ; le van banalisé n'en a qu'UN,
-  // posé à l'avant droit du toit nu — le gyro rapporté qu'on pose sur le pavillon
-  // quand il faut bien signaler qu'on intervient.
-  for (const [gx, gy, gz] of (plain ? [[0.78, 2.56, 1.0]] : [[0, 2.62, 0.95], [0, 2.62, -2.3]])) {
+  // Gyros à mi-chemin entre l'ancien (minuscule) et le gabarit CCF : deux,
+  // centrés sur le pavillon blanc
+  for (const [gx, gz] of [[0, 0.95], [0, -2.3]]) {
     const g = new THREE.Group();
-    g.position.set(gx, gy, gz);
-    // La caisse est comprimée en Z sur le van (voir zSc) : sans compensation le
-    // dôme du gyro sortirait ovale.
-    if (zSc !== 1) g.scale.z = 1 / zSc;
+    g.position.set(gx, 2.62, gz);
     g.add(new THREE.Mesh(cylY(0.12, 0.02, 16), steelDark));
     const base = new THREE.Mesh(cylY(0.103, 0.032, 16), black);
     base.position.y = 0.026;
@@ -1468,25 +1367,10 @@ function buildVanBody(opts = {}) {
     bodyG.add(g);
     beacons.rotors.push(rotor);
   }
-  if (beacons.rotors[1]) beacons.rotors[1].rotation.y = Math.PI; // faisceaux en opposition
+  beacons.rotors[1].rotation.y = Math.PI; // faisceaux en opposition
   // LEDs cachées dans la calandre (flash alterné)
   for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
     add(box(0.2, 0.05, 0.03), mat, sx * 0.34, 1.08, 2.7, null, false);
-  }
-  // RAMPE DE TABLEAU DE BORD (van banalisé) : deux LED accolées posées au bas
-  // du pare-brise, derrière la vitre, exactement comme le boîtier qu'on plaque
-  // sur la planche de bord d'un véhicule non sérigraphié. Elles reprennent les
-  // deux matériaux de flash alterné, donc elles battent avec le reste.
-  if (plain) {
-    // Le vitrage du jeu est OPAQUE (pas de matériau transparent, c'est un parti
-    // pris de style) : une rampe posée derrière la vitre serait purement et
-    // simplement invisible. On la plaque donc au ras de la face externe, sur le
-    // bord BAS du pare-brise et suivant son inclinaison — à l'écran elle se lit
-    // exactement comme le boîtier posé sur la planche de bord qu'elle figure.
-    add(box(0.3, 0.055, 0.05), black, 0, 1.70, 2.10, [wsR, 0, 0], false);   // boîtier
-    for (const [sx, mat] of [[-1, ledMatA], [1, ledMatB]]) {
-      add(box(0.125, 0.038, 0.03), mat, sx * 0.07, 1.705, 2.115, [wsR, 0, 0], false);
-    }
   }
   // LEDs de gyro dans les COINS SUPÉRIEURS arrière (remplacent les anciens feux
   // de gabarit rouges) : clignotent en alterné avec la calandre
@@ -1588,27 +1472,11 @@ function buildVanBody(opts = {}) {
     wheels.push({ pivot, spin, lx: x, lz: z });
   }
 
-  // COMPRESSION DE LA CAISSE (van banalisé). Elle arrive tout à la fin, quand
-  // bodyG a reçu toutes ses pièces : un seul facteur suffit alors à raccourcir
-  // l'ensemble — profil, portes, rails, arrière — sans toucher une seule cote.
-  // Les roues et les arches sont sur `truck`, elles gardent donc leur rondeur ;
-  // seul l'empattement les a rapprochées d'autant (voir wheelZ). La course de
-  // la porte coulissante, exprimée dans le repère local de bodyG, se raccourcit
-  // toute seule dans la même proportion.
-  if (zSc !== 1) bodyG.scale.z = zSc;
-
   return {
     car: truck, wheels, beacons, cannon: null, torch: null, door,
     lamps: { lens, redLens, revLens }, wheelR: V_WHEEL_R,
   };
 }
-
-// VTP pompiers : la caisse dans sa livrée de service, pleine longueur.
-function buildVtpMesh() { return buildVanBody(); }
-
-// VAN BANALISÉ : même caisse, même porte coulissante (touche O), mais tôle nue
-// sans le moindre marquage, pas de gyrophare sur le toit, et 13 % plus court.
-function buildVanMesh() { return buildVanBody({ plain: true, compact: true }); }
 
 // AMBULANCE (VSAV) : reprend la caisse du VTP, mais SANS porte coulissante
 // (flancs symétriques vitrés), avec DEUX RAMPES LUMINEUSES sur le pavillon
@@ -2067,7 +1935,6 @@ export class Car {
     let b = this._builds[model];
     if (!b) {
       const build = model === 'pickup' ? buildPickupMesh
-        : model === 'van' ? buildVanMesh
         : model === 'vtp' ? buildVtpMesh
         : model === 'ambu' ? buildAmbulanceMesh
         : buildTruckMesh;
@@ -2100,7 +1967,7 @@ export class Car {
     if (this.torchFx) this.torchFx.group.visible = false;
     // Projecteur avant rattaché au nouveau mesh, à la hauteur de SES phares
     if (model === 'pickup') this._spot.position.set(0, 1.1, 2.65);
-    else if (model === 'vtp' || model === 'van' || model === 'ambu') this._spot.position.set(0, 1.06, 2.62);
+    else if (model === 'vtp' || model === 'ambu') this._spot.position.set(0, 1.06, 2.62);
     else this._spot.position.set(0, 1.45, 3.4);
     car.add(this._spot, this._spot.target);
     if (oldMesh) {

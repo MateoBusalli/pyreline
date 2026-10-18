@@ -29,33 +29,6 @@ const WOOD = M('#8a6b4a');            // manche de la pelle
 const STEEL = M('#7d828a', { metalness: 0.4, roughness: 0.5 });
 const VISOR = M('#2b3a46', { roughness: 0.15, metalness: 0.4, emissive: '#39505f', emissiveIntensity: 0.18 });
 const DIRT = M('#7f5f3e', { roughness: 0.95 }); // tas de terre fraîche
-// --- Tenue TACTIQUE (agents d'unité spéciale, van banalisé) -----------------
-// Même silhouette que le sapeur — on ne change que l'habillage. Tout en gris
-// sombres échelonnés : sans ces trois valeurs distinctes le personnage serait
-// une masse noire illisible, alors que le sapeur devait sa lisibilité au
-// contraste veste claire / bande jaune.
-const TAC_VEST = M('#39414c');         // veste d'intervention
-const TAC_DARK = M('#1c1f25');         // jambes, sangles, manchettes
-const TAC_RIG = M('#525c6a');          // gilet porte-plaques, ceinturon
-const TAC_HELM = M('#262c34');         // casque balistique
-// Visière balistique : le même verre sombre que le masque des sapeurs, mais en
-// DOUBLE FACE — c'est une coque fine, on en voit l'intérieur quand l'agent se
-// détourne, et sans ça elle disparaîtrait de trois quarts arrière.
-// OPAQUE, comme tout le vitrage du jeu (pare-brise des véhicules, masque des
-// sapeurs) : c'est le parti pris de style, et surtout un translucide posé sur un
-// personnage se serait trié au petit bonheur contre la fumée et les flammes.
-const TAC_VISOR = M('#22303a', {
-  roughness: 0.12, metalness: 0.45, emissive: '#2d4250', emissiveIntensity: 0.24,
-  side: THREE.DoubleSide,
-});
-const GUN = M('#20242a', { roughness: 0.55 });      // fût, boîtier
-const GUN_D = M('#14171b', { roughness: 0.7 });     // crosse, poignée, chargeur
-// Éclair de bouche : additif, il ne s'assombrit donc jamais et n'a pas besoin
-// d'être éclairé — un tir se voit de nuit comme de jour.
-const FLASH = new THREE.MeshBasicMaterial({
-  color: '#ffd27a', transparent: true, opacity: 0.95,
-  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
-});
 
 const MOUND_MAX = 600; // tas de terre en ring buffer (les plus vieux sont recyclés)
 
@@ -63,16 +36,7 @@ const MOUND_MAX = 600; // tas de terre en ring buffer (les plus vieux sont recyc
 // courtes mais visibles, gros casque rouge proportionné, masque à visière
 // bulle + bonbonne jaune dans le dos (pas réglementaire en feux de forêt,
 // mais on assume le style jouet), PELLE dans la main droite.
-// tactical : agents d'unité spéciale du van banalisé. Ils reprennent la
-// poire, les jambes et les bras du sapeur — c'est la même équipe, elle fait le
-// même travail — mais perdent le casque rouge, la bande jaune et tout l'ARI
-// (masque à bulle, tuyau, bonbonne), qui sont de l'équipement feu. À la place :
-// casque balistique, lunettes, gilet porte-plaques.
-export function buildTrooper(kind = 'shovel', tactical = false) {
-  const VEST = tactical ? TAC_VEST : NAVY;
-  const VEST_D = tactical ? TAC_DARK : NAVY_D;
-  const TRIM = tactical ? TAC_RIG : YELLOW;      // ceinture, manchettes
-  const HELM = tactical ? TAC_HELM : RED;
+export function buildTrooper(kind = 'shovel') {
   const g = new THREE.Group();
   const part = (geo, mat, x, y, z, parent = g, shadow = true) => {
     const m = new THREE.Mesh(geo, mat);
@@ -86,50 +50,25 @@ export function buildTrooper(kind = 'shovel', tactical = false) {
   // Corps POIRE : sphère low-poly ronde, remontée sur les jambes
   const bodyGeo = new THREE.SphereGeometry(0.36, 12, 9);
   bodyGeo.scale(1, 1.25, 0.95);
-  part(bodyGeo, VEST, 0, 0.86, 0);
+  part(bodyGeo, NAVY, 0, 0.86, 0);
   // Ceinture jaune : anneau qui ENVELOPPE complètement la poire
-  part(new THREE.CylinderGeometry(0.372, 0.384, 0.1, 14), TRIM, 0, 0.8, 0, g, false);
+  part(new THREE.CylinderGeometry(0.372, 0.384, 0.1, 14), YELLOW, 0, 0.8, 0, g, false);
   // Casque rouge bombé posé direct sur la poire (pas de cou) + bord
   const helmGeo = new THREE.SphereGeometry(0.28, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
   helmGeo.scale(1, 0.85, 1);
-  part(helmGeo, HELM, 0, 1.3, 0);
-  // Bord : large casque F1 pour le sapeur, simple liseré collé pour le casque
-  // balistique — c'est ce bord qui donne au premier sa silhouette de pompier.
-  part(new THREE.CylinderGeometry(tactical ? 0.288 : 0.295, tactical ? 0.292 : 0.31, tactical ? 0.03 : 0.05, 14),
-       HELM, 0, tactical ? 1.235 : 1.22, 0, g, false);
-  if (tactical) {
-    // LUNETTES de protection sanglées sur le casque + cagoule : bande fine,
-    // pas la bulle d'un masque ARI. Le bandeau fait le tour de la tête, c'est
-    // lui qui donne la lecture « tenue tactique » de trois quarts.
-    part(box(0.3, 0.075, 0.1), TAC_DARK, 0, 1.28, 0.17, g, false);       // sangle de casque
-    part(box(0.26, 0.12, 0.09), TAC_DARK, 0, 1.09, 0.185, g, false);     // cagoule
-    // VISIÈRE BALISTIQUE : coque bombée rabattue devant tout le visage, du
-    // bord du casque au menton. On l'obtient avec une calotte de sphère
-    // écrasée — une simple plaque plate ne se lirait que de face, alors que la
-    // courbure accroche la lumière sous tous les angles.
-    {
-      const vis = new THREE.SphereGeometry(0.25, 12, 8, 0, Math.PI * 2, Math.PI * 0.32, Math.PI * 0.34);
-      vis.scale(1.06, 1.5, 0.72);
-      const m = new THREE.Mesh(vis, TAC_VISOR);
-      m.position.set(0, 1.26, 0.05);
-      g.add(m);
-      part(box(0.3, 0.035, 0.06), TAC_DARK, 0, 1.35, 0.15, g, false);    // charnière haute
-    }
-    // GILET PORTE-PLAQUES : plastron plat + deux poches, posé sur la poire
-    part(box(0.42, 0.34, 0.1), TAC_RIG, 0, 1.0, 0.27, g, false);
-    for (const s2 of [-1, 1]) part(box(0.13, 0.11, 0.06), TAC_DARK, s2 * 0.11, 0.92, 0.33, g, false);
-    part(box(0.09, 0.14, 0.05), TAC_DARK, 0.19, 1.1, 0.31, g, false);    // radio d'épaule
-  } else {
-    // Masque : coque noire encastrée dans la face + GRANDE visière lisible
-    part(box(0.32, 0.22, 0.1), BLACK, 0, 1.16, 0.18, g, false);
-    part(box(0.26, 0.16, 0.05), VISOR, 0, 1.18, 0.235, g, false);
+  part(helmGeo, RED, 0, 1.3, 0);
+  part(new THREE.CylinderGeometry(0.295, 0.31, 0.05, 14), RED, 0, 1.22, 0, g, false); // bord du casque
+  // Masque : coque noire encastrée dans la face + GRANDE visière lisible
+  part(box(0.32, 0.22, 0.1), BLACK, 0, 1.16, 0.18, g, false);
+  part(box(0.26, 0.16, 0.05), VISOR, 0, 1.18, 0.235, g, false);
+  {
     const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.09, 8), STEEL);
     valve.rotation.x = Math.PI / 2;
     valve.position.set(0, 1.04, 0.24);
     g.add(valve);
   }
   // Tuyau du masque vers la bonbonne : il contourne le flanc droit
-  if (!tactical) {
+  {
     const path = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0.1, 1.03, 0.25),
       new THREE.Vector3(0.35, 0.95, 0.02),
@@ -138,12 +77,8 @@ export function buildTrooper(kind = 'shovel', tactical = false) {
     const hose = new THREE.Mesh(new THREE.TubeGeometry(path, 10, 0.026, 6, false), BLACK);
     g.add(hose);
   }
-  // Bonbonne JAUNE dans le dos (légèrement inclinée) + robinet + sangle. En
-  // tenue tactique elle laisse place à un sac de dos plat.
-  if (tactical) {
-    part(box(0.34, 0.36, 0.14), TAC_DARK, 0, 0.96, -0.33, g, false);
-    part(box(0.26, 0.1, 0.06), TAC_RIG, 0, 1.08, -0.4, g, false);
-  } else {
+  // Bonbonne JAUNE dans le dos (légèrement inclinée) + robinet + sangle
+  {
     const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.42, 10), YELLOW);
     tank.position.set(0, 0.94, -0.37);
     tank.rotation.x = 0.12;
@@ -153,7 +88,7 @@ export function buildTrooper(kind = 'shovel', tactical = false) {
     cap.position.set(0, 1.18, -0.4);
     cap.rotation.x = 0.12;
     g.add(cap);
-    part(box(0.4, 0.07, 0.12), VEST_D, 0, 1.02, -0.29, g, false); // sangle
+    part(box(0.4, 0.07, 0.12), NAVY_D, 0, 1.02, -0.29, g, false); // sangle
   }
   // Jambes courtes mais VISIBLES : pivot ENFOUI dans la poire (le haut de la
   // jambe reste caché dedans au balancement, plus de coins détachés)
@@ -163,7 +98,7 @@ export function buildTrooper(kind = 'shovel', tactical = false) {
     hip.position.set(s * 0.12, 0.56, 0);
     const geo = box(0.16, 0.52, 0.18);
     geo.translate(0, -0.24, 0);
-    const leg = new THREE.Mesh(geo, VEST_D);
+    const leg = new THREE.Mesh(geo, NAVY_D);
     leg.castShadow = true;
     hip.add(leg);
     const boot = new THREE.Mesh(box(0.18, 0.1, 0.26), BLACK);
@@ -180,10 +115,10 @@ export function buildTrooper(kind = 'shovel', tactical = false) {
     shoulder.position.set(s * 0.34, 1.08, 0);
     const geo = box(0.13, 0.42, 0.15);
     geo.translate(s * 0.03, -0.19, 0);
-    const arm = new THREE.Mesh(geo, VEST);
+    const arm = new THREE.Mesh(geo, NAVY);
     arm.castShadow = true;
     shoulder.add(arm);
-    const cuff = new THREE.Mesh(box(0.145, 0.05, 0.165), TRIM);
+    const cuff = new THREE.Mesh(box(0.145, 0.05, 0.165), YELLOW);
     cuff.position.set(s * 0.03, -0.37, 0);
     shoulder.add(cuff);
     const glove = new THREE.Mesh(box(0.15, 0.13, 0.17), BLACK);
@@ -231,55 +166,6 @@ export function buildTrooper(kind = 'shovel', tactical = false) {
     g.visible = false;
     return { g, legs, arms, nozzle, hoseEnd };
   }
-  // FUSIL D'ASSAUT (agents d'unité spéciale). Il est accroché au CORPS et non
-  // au bras : c'est lui qui mène la pose, les bras viennent se placer dessus.
-  // Piloté par une seule valeur, `aimT` (voir TroopSquad.update) — 0 = arme
-  // basse le long du corps, 1 = épaulée. Canon selon +Z, comme le regard.
-  if (tactical) {
-    const rifle = new THREE.Group();
-    g.add(rifle);
-    const pr = (geo, mat, x, y, z, rot) => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-      m.castShadow = true;
-      rifle.add(m);
-      return m;
-    };
-    const cyl = (r, h, seg = 7) => { const c = new THREE.CylinderGeometry(r, r, h, seg); c.rotateX(Math.PI / 2); return c; };
-    pr(box(0.075, 0.11, 0.34), GUN, 0, 0, 0.02);              // boîtier de culasse
-    pr(box(0.06, 0.07, 0.26), GUN, 0, 0.005, 0.29);           // garde-main
-    pr(cyl(0.017, 0.3), GUN_D, 0, 0.02, 0.5);                 // canon
-    pr(cyl(0.028, 0.06), GUN, 0, 0.02, 0.66);                 // cache-flamme
-    pr(box(0.05, 0.16, 0.07), GUN_D, 0, -0.11, -0.02, [0.22, 0, 0]);  // poignée pistolet
-    pr(box(0.055, 0.09, 0.2), GUN_D, 0, -0.005, -0.22);       // crosse
-    pr(box(0.05, 0.17, 0.09), GUN_D, 0, -0.1, 0.13, [-0.3, 0, 0]);    // chargeur incurvé
-    pr(box(0.045, 0.055, 0.12), GUN, 0, 0.085, 0.06);         // lunette
-    // Bout de canon : repère d'où part l'éclair (et où viseraient des impacts)
-    const muzzle = new THREE.Object3D();
-    muzzle.position.set(0, 0.02, 0.71);
-    rifle.add(muzzle);
-    // ÉCLAIR DE BOUCHE : une étoile courte et trapue, pas une lance. La
-    // première version était un long cône qui sortait du canon comme un dard —
-    // on lisait une flèche, pas une déflagration. Deux plans croisés très
-    // courts + un cœur : ça claque sur place et ça disparaît.
-    const flash = new THREE.Group();
-    const petale = new THREE.ConeGeometry(0.085, 0.13, 5);
-    for (const rz of [0, Math.PI / 2]) {
-      const m = new THREE.Mesh(petale, FLASH);
-      m.rotation.set(Math.PI / 2, 0, rz);
-      m.position.z = 0.05;
-      flash.add(m);
-    }
-    const coeur = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 4), FLASH);
-    coeur.position.z = 0.02;
-    flash.add(coeur);
-    flash.visible = false;
-    muzzle.add(flash);
-    g.visible = false;
-    return { g, legs, arms, nozzle: null, hoseEnd: null, rifle, muzzle, flash };
-  }
-
   // PELLE de sapeur dans la main droite : manche bois épais, poignée en D
   // au-dessus du poing, douille conique et LAME DE BÊCHE pointue (profil
   // extrudé) légèrement en cuillère - un vrai outil, pas un bâton à palette
@@ -338,25 +224,11 @@ export class TroopSquad {
   constructor(scene) {
     this.scene = scene;
     this.state = 'in'; // 'in' | 'out' | 'recall'
-    // Les sapeurs sont la tenue par défaut de buildTrooper : le déclarer ici
-    // évite une reconstruction inutile à la première prise du VTP.
-    this.outfit = 'feu';
     this.troopers = [];
     this.plan = null;          // tranchée : { pts: [{x, z, done}] }
-    // --- Engagement (équipe tactique seulement) ---------------------------
-    // engage : zone désignée par le joueur (clic droit glissé). firing : ordre
-    // de tir en cours. Les deux sont indépendants — on met en joue d'abord, on
-    // ouvre le feu ensuite, c'est le déroulé qu'on veut lire à l'écran.
-    this.engage = null;
-    this.firing = false;
     this.onPoof = null;        // hook pouf de poussière (branché par main.js)
-    this.onShot = null;        // hook coup de feu (branché par main.js)
-    // Fournisseur de couverts : fn(x, z, cb) qui rappelle cb({x,z,r}) pour tout
-    // obstacle solide du coin — véhicules et bâtiments. Branché par main.js.
-    this.coverProvider = null;
     this._anchor = { x: 0, z: 0 }; // point de dépose (centre de la tranchée)
     this._pt = { x: 0, z: 0 };
-    this._pw = new THREE.Vector3(); // position monde du canon, pour le son
     // Tas de terre 3D : la tranchée ne fait pas que teinter le sol, chaque
     // pelletée dresse de vrais monticules low-poly en berme le long de la
     // ligne (côté opposé au feu, là où la terre est jetée)
@@ -386,69 +258,9 @@ export class TroopSquad {
       t.work = 0;           // avancement de la pelletée / du noyage
       t.phase = Math.random() * 6; // phase de marche (désynchronise l'équipe)
       t.retarget = 0;
-      this._armCombat(t);
       this.scene.add(t.g);
       this.troopers.push(t);
     }
-  }
-
-  // TENUE DE L'ÉQUIPE : 'feu' (sapeurs) ou 'tactique' (agents d'unité spéciale
-  // du van banalisé). On reconstruit les quatre personnages — ils sont minuscules
-  // et ça n'arrive qu'au changement de véhicule — plutôt que d'échanger des
-  // matériaux un par un sur des dizaines de pièces.
-  //
-  // Deux gardes indispensables : on ne touche à rien si l'équipe est DEHORS
-  // (chaque sapeur porte alors un état d'animation, une file de creusement et
-  // une braise ciblée qu'un mesh neuf perdrait), et on libère les géométries de
-  // l'ancienne tenue — sinon chaque aller-retour entre véhicules en laisserait
-  // un jeu complet derrière lui.
-  setOutfit(outfit) {
-    if (outfit === this.outfit || this.state !== 'in') return;
-    this.outfit = outfit;
-    for (let i = 0; i < this.troopers.length; i++) {
-      const old = this.troopers[i];
-      this.scene.remove(old.g);
-      old.g.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
-      const t = buildTrooper('shovel', outfit === 'tactique');
-      t.state = 'aboard';
-      t.pop = null; t.hop = null; t.delay = 0;
-      t.tx = 0; t.tz = 0;
-      t.digQueue = []; t.qi = 0; t.digIdx = null; t.last = null;
-      t.ember = null; t.work = 0;
-      t.phase = Math.random() * 6; t.retarget = 0;
-      this._armCombat(t);
-      this.scene.add(t.g);
-      this.troopers[i] = t;
-    }
-  }
-
-  // POSE DE L'ARME, interpolée par aimT. Deux positions clés seulement — arme
-  // basse le long du corps, arme épaulée — et les bras suivent : c'est le
-  // mouvement qui doit se lire, pas une mécanique d'articulations.
-  _poseRifle(t) {
-    const a = t.aimT * t.aimT * (3 - 2 * t.aimT);   // adoucissement
-    const r = t.rifle;
-    // Les DEUX mains restent sur l'arme dans les deux poses : au repos on la
-    // tient basse en travers du corps, pas ballante au bout d'un bras. Le
-    // rifle est donc ramené vers l'axe pour que le bras gauche puisse
-    // l'atteindre, et l'épaule gauche vient en travers (rotation.z).
-    r.position.set(0.10 - 0.04 * a, 0.72 + 0.31 * a, 0.20 + 0.08 * a);
-    r.rotation.set(0.80 - 0.80 * a + t.kick, -0.12 + 0.12 * a, 0);
-    t.arms[1].rotation.x = -0.55 - 0.75 * a;
-    t.arms[0].rotation.x = -0.62 - 0.53 * a;
-    t.arms[0].rotation.z = 0.42 - 0.07 * a;
-  }
-
-  // Champs de combat d'un agent. Chacun a SES propres compteurs : c'est ce qui
-  // rend la salve irrégulière — quatre rafales indépendantes se recouvrent au
-  // lieu de partir comme un seul robot.
-  _armCombat(t) {
-    t.aimPt = null;      // point visé sur la zone désignée
-    t.aimT = 0;          // 0 = arme basse, 1 = épaulée
-    t.burst = 0;         // cartouches restantes dans la rafale en cours
-    t.shotT = Math.random() * 0.6;  // décompte avant le prochain coup
-    t.flashT = 0;        // reste d'éclair de bouche
-    t.kick = 0;          // recul, retombe tout seul
   }
 
   // Nombre d'agents réellement au sol (les autres ne comptent dans aucune
@@ -507,116 +319,6 @@ export class TroopSquad {
     return true;
   }
 
-  // Zone désignée au clic droit glissé. Chaque agent reçoit SON point le long
-  // de la ligne : l'équipe couvre le front au lieu de converger sur un point.
-  //
-  // Et surtout elle QUITTE la colonne : on s'étale perpendiculairement à l'axe
-  // de tir, à distance régulière. Une file indienne qui ouvre le feu, ce sont
-  // trois agents qui tirent dans le dos du premier.
-  // OBJECTIF DÉSIGNÉ : un POINT, pas une ligne. La première version traçait un
-  // segment parce qu'elle héritait du geste du VTP — qui, lui, trace vraiment
-  // quelque chose : une coupure à creuser, avec un début et une fin. Désigner
-  // un objectif à des tireurs n'a pas cette nature-là : on montre un endroit,
-  // et c'est la formation qui s'occupe de le couvrir.
-  //
-  // Chaque agent vise donc le MÊME point, avec un léger décalage latéral pour
-  // que quatre canons ne convergent pas sur le même pixel, et l'unité s'étale
-  // perpendiculairement à l'axe de tir — une file indienne qui ouvre le feu,
-  // ce sont trois agents qui tirent dans le dos du premier.
-  setEngagePoint(x, z, ctx = null) {
-    if (this.state !== 'out') return false;
-    this.engage = { x, z };
-    const c = this._pt;
-    if (ctx) { c.x = ctx.cx; c.z = ctx.cz; } else if (!this._centroid(c)) return false;
-    let fx = x - c.x, fz = z - c.z;
-    const d = Math.hypot(fx, fz) || 1;
-    if (d < 3) return false;               // trop près : rien à désigner
-    fx /= d; fz /= d;
-    const px = -fz, pz = fx;               // perpendiculaire à l'axe de tir
-    const total = ctx ? ctx.total : this.deployedCount();
-    // RECENTRAGE DU COIN. Le dispositif s'échelonne vers l'arrière, donc si on
-    // le pose tel quel sur le centre de gravité, TOUT LE MONDE recule — et
-    // l'équipe reculait à chaque désignation, même vers un objectif situé
-    // derrière elle. On retranche donc le recul MOYEN : la formation se
-    // réarrange autour de sa position, elle ne se déplace pas.
-    let meanBack = 0;
-    for (let i = 0; i < total; i++) meanBack += Math.floor(i / 2) * 0.72;
-    meanBack /= Math.max(1, total);
-
-    // Couverts utilisables : véhicules, maisons, gros troncs. On ne retient que
-    // ce qui est DEVANT (côté objectif) et à portée du dispositif — se mettre à
-    // l'abri derrière quelque chose qu'on a déjà dépassé n'a aucun sens.
-    const covers = [];
-    if (this.coverProvider) {
-      this.coverProvider(c.x, c.z, (o) => {
-        if (!o || !(o.r >= 0.45)) return;
-        const dx = o.x - c.x, dz = o.z - c.z;
-        const along = dx * fx + dz * fz;
-        const side = dx * px + dz * pz;
-        if (along < -1.5 || along > 15 || Math.abs(side) > 12) return;
-        covers.push({ x: o.x, z: o.z, r: o.r, taken: false });
-      });
-    }
-
-    let k = ctx ? ctx.slot0 : 0;
-    this.troopers.forEach((t) => {
-      t.burst = 0;
-      t.shotT = Math.random() * 0.5;
-      if (!this._afoot(t)) { t.aimPt = null; return; }
-      // FORMATION EN COIN, serrée. La première version alignait tout le monde
-      // de front à 2,2 m d'écart : douze agents, ça faisait vingt-quatre mètres
-      // de ligne d'escarmouche — une tactique d'infanterie du siècle dernier,
-      // pas une équipe d'intervention. Un groupe d'assaut reste GROUPÉ : il
-      // engage en coin, chacun échelonné derrière et sur le côté du précédent,
-      // à portée de voix, et le champ de tir du suivant reste dégagé.
-      const rank = Math.floor(k / 2);          // 0 = pointe, puis par paires
-      const side = (k % 2) ? 1 : -1;
-      k++;
-      const lat = side * (0.55 + rank * 0.85);
-      const back = rank * 0.72 - meanBack;     // recentré : pas de recul net
-      let tx = c.x + px * lat - fx * back;
-      let tz = c.z + pz * lat - fz * back;
-      // COUVERT. Si un obstacle solide traîne près de la place prévue, on s'y
-      // colle — du bon côté, celui opposé à l'objectif. Un couvert pris est
-      // retiré du lot : deux agents derrière le même capot, ça ne couvre qu'un.
-      let best = null, bestD = 7 * 7;
-      for (const cv of covers) {
-        if (cv.taken) continue;
-        const d2 = (cv.x - tx) ** 2 + (cv.z - tz) ** 2;
-        if (d2 < bestD) { bestD = d2; best = cv; }
-      }
-      if (best) {
-        best.taken = true;
-        tx = best.x - fx * (best.r + 0.75);
-        tz = best.z - fz * (best.r + 0.75);
-      }
-      t.tx = tx;
-      t.tz = tz;
-      // Tous sur le même objectif, à peine éventé pour que les canons ne se
-      // superposent pas exactement.
-      t.aimPt = { x: x + px * side * (0.4 + rank * 0.25), z: z + pz * side * (0.4 + rank * 0.25) };
-      t.state = 'toPoint';
-      t.retarget = 0.4;
-    });
-    return true;
-  }
-
-  // Ordre de tir. Sans zone désignée il ne se passe rien : on ne tire pas dans
-  // le vide, il faut d'abord avoir mis en joue.
-  toggleFire() {
-    if (!this.engage || this.state !== 'out') return null;
-    this.firing = !this.firing;
-    if (!this.firing) for (const t of this.troopers) t.burst = 0;
-    return this.firing;
-  }
-
-  // Fin d'engagement : arme au repos, tir coupé.
-  standDown() {
-    this.engage = null;
-    this.firing = false;
-    for (const t of this.troopers) { t.aimPt = null; t.burst = 0; }
-  }
-
   get deployed() {
     return this.state !== 'in';
   }
@@ -627,11 +329,9 @@ export class TroopSquad {
   }
 
   // Clic droit : débarque, ou rappelle si l'équipe est dehors
-  // Rappel / débarquement. Le rappel met fin à tout engagement : on ne remonte
-  // pas dans le van l'arme en joue.
   toggle(car) {
     if (this.state === 'in') this.deploy(car);
-    else { this.standDown(); this.recall(car); }
+    else this.recall(car);
     return this.state;
   }
 
@@ -865,12 +565,8 @@ export class TroopSquad {
 
   update(dt, fire, car) {
     if (this.state === 'in') return;
-    // Plan de tranchée : posé au premier update, ou dès qu'un feu apparaît.
-    // L'équipe TACTIQUE n'en a pas — elle n'a pas de pelle. Sa mission tient
-    // dans la zone que le joueur lui désigne, elle tient sa position en
-    // attendant. Sans cette garde, les agents partiraient creuser au fusil.
-    if (this.state === 'out' && this.outfit !== 'tactique'
-        && (!this.plan || (!this.plan.pts.length && fire.active.size > 0))) {
+    // Plan de tranchée : posé au premier update, ou dès qu'un feu apparaît
+    if (this.state === 'out' && (!this.plan || (!this.plan.pts.length && fire.active.size > 0))) {
       this._buildPlan(fire);
     }
     let aboardCount = 0;
@@ -932,68 +628,6 @@ export class TroopSquad {
       const px = t.g.position.x;
       const pz = t.g.position.z;
 
-      // --- ENGAGEMENT (équipe tactique) : tout le reste s'arrête ------------
-      // Un agent en joue ne creuse pas et ne court pas après une braise. On
-      // traite le cas AVANT les décisions de tâche et on sort de la boucle :
-      // le déplacement, l'animation de marche et la pelle ne le concernent plus.
-      // 'toPoint' est volontairement ABSENT : un agent en route vers sa
-      // position de tir marche d'abord, il ne se met en joue qu'arrivé.
-      const posted = t.state === 'idle' || t.state === 'dig'
-        || t.state === 'toEmber' || t.state === 'snuff' || t.state === 'engage';
-      if (t.rifle && this.engage && t.aimPt && posted) {
-        t.digIdx = null; t.ember = null; t.work = 0;
-        t.state = 'engage';
-        t.g.rotation.y = Math.atan2(t.aimPt.x - px, t.aimPt.z - pz);
-        t.g.rotation.z = 0;
-        t.aimT = Math.min(1, t.aimT + dt * 2.8);
-        // TIR : chaque agent enchaîne rafale / pause avec ses propres tirages.
-        // C'est la seule façon d'obtenir une salve qui respire — un intervalle
-        // fixe partagé donnerait une mitraillette de dessin animé.
-        if (this.firing && t.aimT > 0.85) {
-          t.shotT -= dt;
-          if (t.shotT <= 0) {
-            if (t.burst > 0) {
-              t.burst -= 1;
-              t.flashT = 0.035;
-              t.kick = 0.16;
-              if (this.onShot) {
-                const m = t.muzzle;
-                m.getWorldPosition(this._pw);
-                this.onShot(this._pw.x, this._pw.y, this._pw.z);
-              }
-              t.shotT = 0.055 + Math.random() * 0.045;   // cadence dans la rafale
-            } else {
-              t.burst = 2 + Math.floor(Math.random() * 4); // rafales de 2 à 5
-              t.shotT = 0.4 + Math.random() * 1.5;         // souffle entre deux
-            }
-          }
-        } else {
-          t.burst = 0;
-        }
-        t.flashT = Math.max(0, t.flashT - dt);
-        t.kick = Math.max(0, t.kick - dt * 2.2);
-        if (t.flash) {
-          t.flash.visible = t.flashT > 0;
-          // Taille tirée au sort à chaque coup : deux éclairs identiques
-          // trahiraient la boucle.
-          if (t.flashT > 0) {
-            t.flash.scale.setScalar(0.75 + Math.random() * 0.6);
-            t.flash.rotation.z = Math.random() * Math.PI;  // jamais deux fois le même
-          }
-        }
-        t.legs[0].rotation.x = 0;
-        t.legs[1].rotation.x = 0;
-        this._poseRifle(t);
-        continue;
-      }
-      if (t.rifle) {
-        // Hors engagement : l'arme redescend et l'éclair s'éteint.
-        t.aimT = Math.max(0, t.aimT - dt * 2.4);
-        t.kick = 0;
-        if (t.flash) t.flash.visible = false;
-        this._poseRifle(t);
-      }
-
       // --- Décisions périodiques : danger d'abord, puis choix de tâche ---
       t.retarget -= dt;
       const thinking = t.state === 'toPoint' || t.state === 'toEmber'
@@ -1010,7 +644,7 @@ export class TroopSquad {
           t.ember = null;
           t.work = 0;
           t.state = 'toPoint';
-        } else if (t.state === 'idle' && !t.rifle) {
+        } else if (t.state === 'idle') {
           this._pickTask(fire, t, px, pz, claimed);
         }
       }

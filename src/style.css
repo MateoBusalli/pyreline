@@ -1,18 +1,45 @@
-/* Palette « garde-forestier » : crème papier sur brun chaud, accents orange
-   feu et vert sauge - assortie au curseur et au ton Firewatch du jeu. Le
-   talkie-walkie garde volontairement son look radio à écran phosphore. */
+/* =============================================================================
+   PYRELINE — interfaces « hybrides »
+   Chaque élément est un OBJET DU MÉTIER (ticket de départ, planchette, talkie,
+   cadrans, carte, post-it, aimants de tableau tactique), dessiné en aplats
+   avec la palette du rendu : encre violet-noir, papier crème, jaune sécurité,
+   rouge pompier — et la MÊME ombre portée violette que le monde 3D (voir
+   stylize.js). L'aide aux commandes est écrite à la main.
+   Aucun dégradé « verre », aucun flou décoratif, aucune lueur néon.
+   ========================================================================== */
+
+@import '@fontsource/caveat/500.css';
+@import '@fontsource/caveat/700.css';
+@import '@fontsource/barlow-condensed/600.css';
+@import '@fontsource/barlow-condensed/800.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+@import '@fontsource/ibm-plex-mono/700.css';
+
 :root {
-  --paper: rgba(243, 231, 205, 0.93);      /* crème papier translucide */
-  --paper-solid: #f3e7cd;
-  --paper-hi: #faf1dd;
-  --paper-lo: #e6d3ae;
-  --ink: #4a3524;                          /* brun encre */
-  --ink-soft: #7a5f45;
-  --line: rgba(122, 95, 69, 0.55);         /* traits et bordures */
-  --accent: #e8641f;                       /* orange feu */
-  --gold: #d99413;
-  --sage: #6fae8f;                         /* vert sauge (validations) */
-  --shadow: 0 4px 16px rgba(58, 40, 24, 0.35);
+  --ink: #2a1f3d;            /* encre : violet-noir, cousin des ombres du jeu */
+  --ink-2: #5a4b73;
+  --ink-3: rgba(42, 31, 61, 0.35);
+  --paper: #fff6e3;
+  --paper-2: #f7e7c6;
+  --paper-3: #ecd5a8;
+  --red: #e5372a;
+  --red-d: #b5221a;
+  --orange: #ff8a3d;
+  --yellow: #ffcf33;
+  --yellow-d: #e2a90f;
+  --olive: #b4b536;
+  --blue: #2f6bff;
+  --lav: #9b89ff;
+  --postit: #ffe679;
+  --lcd: #c4d27a;
+  --lcd-hi: #dbea8e;
+  --lcd-ink: #232c16;
+  --board: #b9773f;          /* masonite de la planchette */
+  --drop: rgba(76, 36, 196, 0.36);   /* ombre portée violette (même teinte que le rendu) */
+  --ol: 2.5px solid var(--ink);
+  --hand: "Caveat", "Segoe Print", cursive;
+  --label: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --mono: "IBM Plex Mono", Consolas, monospace;
 }
 
 html, body {
@@ -20,114 +47,275 @@ html, body {
   padding: 0;
   overflow: hidden;
   height: 100%;
-  font-family: "Segoe UI", system-ui, sans-serif;
-  background: #0b0e12;
+  font-family: var(--label);
+  background: #10266f;
 }
 
-canvas {
-  display: block;
+canvas { display: block; }
+
+/* Touches : petites capsules de papier cerclées d'encre, talon épaissi */
+kbd {
+  display: inline-block;
+  min-width: 14px;
+  padding: 0 5px;
+  font: 700 12px/17px var(--label);
+  letter-spacing: 0.5px;
+  text-align: center;
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-bottom-width: 3.5px;
+  border-radius: 5px;
+  text-shadow: none;
+  white-space: nowrap;
 }
 
-/* Écran de chargement : peint AVANT l'exécution du module (génération du
-   monde + chauffe des shaders), retiré en fondu par main.js */
+/* Écriture à la main posée directement sur la 3D : blanc cerné d'encre */
+.hand-on-scene {
+  font-family: var(--hand);
+  color: #fff;
+  text-shadow:
+    1.5px 0 0 var(--ink), -1.5px 0 0 var(--ink), 0 1.5px 0 var(--ink), 0 -1.5px 0 var(--ink),
+    1px 1px 0 var(--ink), -1px -1px 0 var(--ink), 1px -1px 0 var(--ink), -1px 1px 0 var(--ink),
+    2px 3px 0 var(--drop);
+}
+
+/* =============================================================================
+   ÉCRAN DE CHARGEMENT : pinède landaise en feu au crépuscule (voir index.html)
+   La scène est une « planche » 16/9 qui couvre l'écran ; tout y est placé en
+   % de la planche, et les textes en unités de conteneur (cqw) - la composition
+   reste identique à toutes les tailles. Animations : transform/opacity
+   uniquement (elles tournent même quand le chargement bloque le thread).
+   ========================================================================== */
 #boot {
   position: fixed;
   inset: 0;
   z-index: 100;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  background: linear-gradient(180deg, var(--paper-hi), var(--paper-solid) 60%, var(--paper-lo));
-  transition: opacity 0.45s ease;
-}
-
-#boot.done {
-  opacity: 0;
-  pointer-events: none;
-}
-
-#boot .boot-title {
-  font-size: 42px;
-  font-weight: 800;
-  letter-spacing: 10px;
-  color: var(--ink);
-  text-shadow: 0 1px 0 #fff8ea;
-}
-
-#boot .boot-sub {
-  font-size: 13px;
-  letter-spacing: 2.5px;
-  text-transform: uppercase;
-  color: var(--ink-soft);
-}
-
-#boot .boot-bar {
-  width: 220px;
-  height: 5px;
-  border-radius: 3px;
   overflow: hidden;
-  background: rgba(122, 95, 69, 0.25);
-  border: 1px solid rgba(122, 95, 69, 0.35);
+  background: #2a1f3d;
+  transition: opacity 0.6s ease;
 }
 
-#boot .boot-bar span {
-  display: block;
+#boot.done { opacity: 0; pointer-events: none; }
+
+.bk-stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(100vw, 177.78vh);
+  height: max(100vh, 56.25vw);
+  transform: translate(-50%, -50%);
+  container-type: size;
+}
+
+.bk-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
   height: 100%;
-  width: 40%;
-  border-radius: 2px;
-  background: var(--accent);
-  animation: bootSlide 1.1s ease-in-out infinite;
+  display: block;
 }
 
-@keyframes bootSlide {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(650%); }
+/* Colonne de fumée : bouffées qui montent, gonflent et dérivent avec le vent */
+.bk-smoke i {
+  position: absolute;
+  left: 66%;
+  top: 58%;
+  width: 11%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #6d5a86;
+  box-shadow: inset -1.2cqw -1.4cqw 0 rgba(42, 31, 61, 0.35), inset 0.8cqw 0.8cqw 0 rgba(255, 170, 120, 0.25);
+  opacity: 0;
+  animation: bkPuff 9.6s linear infinite;
+  animation-delay: var(--d);
 }
 
+@keyframes bkPuff {
+  0% { transform: translate(calc(var(--x) * 30%), 0) scale(0.45); opacity: 0; }
+  8% { opacity: 0.95; }
+  100% { transform: translate(calc(-260% + var(--x) * 60%), -620%) scale(2.6); opacity: 0; }
+}
+
+/* Front de flammes : chaque langue vacille en hauteur, pied fixe */
+.bk-fire i {
+  position: absolute;
+  bottom: 19.5%;
+  width: 4.2%;
+  margin-left: -2.1%;
+  transform-origin: 50% 100%;
+  transform: scaleY(var(--h));
+  animation: bkFlame var(--t) ease-in-out infinite alternate;
+  animation-delay: var(--d);
+}
+
+.bk-fire svg { display: block; width: 100%; height: auto; }
+
+@keyframes bkFlame {
+  from { transform: scale(1, var(--h)) skewX(-3deg); }
+  to { transform: scale(0.86, calc(var(--h) * 1.22)) skewX(4deg); }
+}
+
+/* Braises : petits points qui s'élèvent en clignotant */
+.bk-embers i {
+  position: absolute;
+  bottom: 24%;
+  width: 0.35%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #ffcf33;
+  opacity: 0;
+  animation: bkEmber var(--t) linear infinite;
+  animation-delay: var(--d);
+}
+
+@keyframes bkEmber {
+  0% { transform: translate(0, 0); opacity: 0; }
+  10% { opacity: 1; }
+  60% { opacity: 0.9; }
+  100% { transform: translate(var(--x), -42cqh); opacity: 0; }
+}
+
+/* Titre : marquage d'engin peint, souligné par les hachures rouge/blanc
+   réfléchissantes des véhicules de secours */
+.bk-title {
+  position: absolute;
+  left: 7%;
+  top: 11%;
+}
+
+.bk-name {
+  font: 800 9.5cqw/0.9 var(--label);
+  letter-spacing: 0.5cqw;
+  color: var(--paper);
+  text-shadow:
+    0.25cqw 0 0 var(--ink), -0.25cqw 0 0 var(--ink), 0 0.25cqw 0 var(--ink), 0 -0.25cqw 0 var(--ink),
+    0.18cqw 0.18cqw 0 var(--ink), -0.18cqw -0.18cqw 0 var(--ink), 0.18cqw -0.18cqw 0 var(--ink), -0.18cqw 0.18cqw 0 var(--ink),
+    0.6cqw 0.8cqw 0 var(--drop);
+}
+
+.bk-hachures {
+  width: 100%;
+  height: 1.3cqw;
+  margin-top: 0.8cqw;
+  background: repeating-linear-gradient(-45deg, var(--red) 0 1.1cqw, var(--paper) 1.1cqw 2.2cqw);
+  border: 0.22cqw solid var(--ink);
+  box-shadow: 0.5cqw 0.6cqw 0 var(--drop);
+}
+
+.bk-load {
+  position: absolute;
+  right: 5%;
+  bottom: 6%;
+  font-size: 2.3cqw;
+  font-weight: 700;
+  transform: rotate(-2deg);
+}
+
+.bk-dots i { font-style: normal; animation: bkDot 1.2s steps(1) infinite; }
+.bk-dots i:nth-child(2) { animation-delay: 0.2s; }
+.bk-dots i:nth-child(3) { animation-delay: 0.4s; }
+@keyframes bkDot { 0%, 30% { opacity: 0; } 31%, 100% { opacity: 1; } }
+
+/* =============================================================================
+   HUD — coin haut-gauche : GPS de poche + girouette + annotations
+   ========================================================================== */
 #hud {
   position: fixed;
   top: 16px;
   left: 16px;
-  color: #fff3dd;
-  text-shadow: 0 1px 4px rgba(58, 40, 24, 0.65);
   user-select: none;
   pointer-events: none;
 }
 
-#canadair {
-  font-size: 17px;
-  margin-top: 6px;
-  color: #ffd7a0;
-  font-weight: 600;
+#canadair, #fire { font: 700 22px var(--hand); }
+#canadair:empty, #fire:empty { display: none; }
+
+#compass {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 8px;
 }
 
-#fire {
-  font-size: 15px;
-  margin-top: 4px;
-  color: #ffb37a;
-  font-weight: 600;
+/* Le GPS : écran rond (canvas) dans une coque jaune sécurité cerclée d'encre */
+.gps-map {
+  width: 116px;
+  height: 116px;
+  border-radius: 50%;
+  border: 6px solid var(--yellow);
+  outline: 2.5px solid var(--ink);
+  outline-offset: 0;
+  box-shadow: inset 0 0 0 2.5px var(--ink), 6px 7px 0 var(--drop);
 }
 
-#dropBadge {
+/* Girouette, à droite du GPS */
+#windRose {
   position: fixed;
-  display: none;
-  padding: 4px 11px;
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: var(--shadow);
+  top: 22px;
+  left: 150px;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 2.5px solid var(--ink);
+  box-shadow: 4px 5px 0 var(--drop);
   pointer-events: none;
-  white-space: nowrap;
-  z-index: 10;
+  user-select: none;
 }
 
-/* ===== Tableau de bord CCF : planche anthracite réaliste, ancrée en bas.
-   Deux cadrans noirs rétroéclairés + console centrale (odo + interrupteurs). ===== */
+.fire-mark { animation: markPulse 0.95s ease-in-out infinite; }
+@keyframes markPulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+
+/* Vent / Feu : notes manuscrites sous le GPS */
+#compInfo {
+  display: flex;
+  flex-direction: column;
+  margin: 4px 0 0 6px;
+}
+
+.cinfo {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font: 700 21px/1 var(--hand);
+  color: #fff;
+  text-shadow:
+    1.5px 0 0 var(--ink), -1.5px 0 0 var(--ink), 0 1.5px 0 var(--ink), 0 -1.5px 0 var(--ink),
+    1px 1px 0 var(--ink), -1px -1px 0 var(--ink), 1px -1px 0 var(--ink), -1px 1px 0 var(--ink),
+    2px 3px 0 var(--drop);
+}
+
+.cinfo .ck { font-weight: 500; opacity: 0.9; }
+.cinfo .ck::after { content: " :"; }
+.cinfo.firel.on #fireTxt { color: var(--orange); }
+.cinfo.rescuel.on #rescueTxt { color: #ff9aa2; }
+
+/* « V vue tactique » : bout de ruban adhésif collé de travers */
+#mapKey {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 3px 12px 4px 8px;
+  font: 700 19px/1 var(--hand);
+  color: var(--ink);
+  background: rgba(245, 233, 200, 0.94);
+  border-left: 2px dashed rgba(42, 31, 61, 0.25);
+  border-right: 2px dashed rgba(42, 31, 61, 0.25);
+  box-shadow: 3px 4px 0 var(--drop);
+  transform: rotate(-2.5deg);
+  transition: background 0.15s, transform 0.15s;
+}
+
+#mapKey.active {
+  background: var(--yellow);
+  transform: rotate(1.5deg);
+}
+
+/* =============================================================================
+   TABLEAU DE BORD : planche d'encre, cadrans papier, interrupteurs à bascule
+   ========================================================================== */
 #dash {
   position: fixed;
   bottom: 0;
@@ -135,49 +323,27 @@ canvas {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 12px 26px 16px;
-  /* Plastique de planche de bord : anthracite, reflet en haut, ombre en bas */
-  background: linear-gradient(180deg, #23262b 0%, #17191d 42%, #0e1013 100%);
-  border: 1.5px solid #2c3037;
-  border-bottom: none;
-  border-radius: 20px 20px 0 0;
-  box-shadow:
-    0 -3px 22px rgba(0, 0, 0, 0.55),
-    inset 0 2px 0 rgba(255, 255, 255, 0.06),
-    inset 0 -14px 26px rgba(0, 0, 0, 0.5);
+  gap: 8px;
+  padding: 12px 24px 14px;
+  background: var(--ink);
+  border-radius: 26px 26px 0 0;
+  box-shadow: 0 -5px 0 var(--ink-2), 8px 0 0 var(--drop);
   user-select: none;
   pointer-events: none;
   z-index: 5;
   transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.25, 1);
 }
 
-/* Vue aérienne : la planche s'escamote sous l'écran */
-#dash.down {
-  transform: translateX(-50%) translateY(115%);
-}
-
-/* Filet chromé sous la lèvre supérieure */
-#dash::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 20px;
-  right: 20px;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, rgba(180, 190, 200, 0.35), transparent);
-}
+#dash.down { transform: translateX(-50%) translateY(118%); }
 
 .gauge { flex: 0 0 auto; }
 
 .gauge-svg {
   display: block;
-  width: 150px;
-  height: 153px;
-  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.5));
+  width: 140px;
+  height: 143px;
 }
 
-/* Console centrale : odomètre + interrupteurs + témoin feu */
 #dashCenter {
   align-self: stretch;
   display: flex;
@@ -185,213 +351,9 @@ canvas {
   align-items: center;
   justify-content: center;
   gap: 9px;
-  padding: 4px 14px;
-  border-left: 1px solid rgba(255, 255, 255, 0.05);
-  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 2px 12px;
 }
 
-/* Témoin feu + libellé */
-#dashWarn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.warn-lbl {
-  font-size: 9px;
-  letter-spacing: 1.5px;
-  font-weight: 700;
-  color: #6b7178;
-}
-
-.lamp {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: #2a2d32;
-  border: 1px solid #14161a;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7);
-  transition: box-shadow 0.12s, background 0.12s;
-}
-
-.lamp.fire.on {
-  background: #ff7a2f;
-  box-shadow: 0 0 10px #ff7a2f, 0 0 3px #ffd08a;
-  animation: firePulse 0.9s ease-in-out infinite;
-}
-
-@keyframes firePulse {
-  0%, 100% { box-shadow: 0 0 6px #ff7a2f; }
-  50% { box-shadow: 0 0 13px #ff7a2f, 0 0 4px #ffd08a; }
-}
-
-/* ===== Interrupteurs à bascule qui s'enclenchent (gyro / sirène / phares) ===== */
-#dashSwitches {
-  display: flex;
-  gap: 9px;
-}
-
-.sw {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  width: 44px;
-  padding: 6px 2px 4px;
-  border-radius: 8px;
-  color: #7c848c;
-  background: linear-gradient(180deg, #34383f 0%, #23262b 100%);
-  border: 1px solid #14161a;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 2px 3px rgba(0, 0, 0, 0.4);
-  transition: color 0.1s, background 0.1s, box-shadow 0.1s, transform 0.08s, opacity 0.12s;
-}
-
-.sw-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 20px;
-}
-
-.sw-key {
-  padding: 0 5px;
-  border-radius: 4px;
-  font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 9.5px;
-  font-weight: 700;
-  color: #cdd3d9;
-  background: #14161a;
-  border: 1px solid #0a0b0d;
-}
-
-.sw.disabled {
-  opacity: 0.32;
-}
-
-/* Enclenché : le bouton s'enfonce et sa légende s'illumine (couleur métier) */
-.sw.on {
-  transform: translateY(1px);
-}
-
-.sw.gyro.on {
-  color: #eaf3ff;
-  background: linear-gradient(180deg, #2b62c6 0%, #1b46a0 100%);
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45), 0 0 12px rgba(77, 141, 255, 0.7);
-}
-.sw.gyro.on .sw-key { color: #eaf3ff; background: #10254a; }
-
-.sw.siren.on {
-  color: #fff0e6;
-  background: linear-gradient(180deg, #e0561f 0%, #b23913 100%);
-  animation: swSiren 0.6s steps(1) infinite;
-}
-.sw.siren.on .sw-key { color: #fff0e6; background: #3a1508; }
-
-@keyframes swSiren {
-  0%, 49% { box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45), 0 0 14px rgba(255, 120, 50, 0.9); }
-  50%, 100% { box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45), 0 0 5px rgba(255, 120, 50, 0.4); }
-}
-
-.sw.lights.on {
-  color: #fff6dd;
-  background: linear-gradient(180deg, #e0a92a 0%, #b3841a 100%);
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45), 0 0 12px rgba(217, 148, 19, 0.7);
-}
-.sw.lights.on .sw-key { color: #fff6dd; background: #3a2c08; }
-
-/* Badges de touche crème (compas, engrenage) */
-#mapKey kbd, #gearHint kbd {
-  min-width: 24px;
-  text-align: center;
-  font-family: "Segoe UI", system-ui, sans-serif;
-  font-weight: 700;
-  color: #f3e7cd;
-  background: #5d4530;
-  border: 1px solid #3a2817;
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  padding: 1px 6px;
-  font-size: 10.5px;
-  text-shadow: none;
-}
-
-/* ===== Compas dédié : vent + relèvement du feu ===== */
-#compass {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  margin-bottom: 8px;
-}
-
-.compass-svg {
-  filter: drop-shadow(0 3px 9px rgba(58, 40, 24, 0.5));
-}
-
-/* Secteur de feu : pulsation en OPACITÉ (l'élément porte le rotate d'azimut,
-   donc pas de transform CSS dessus - aucun conflit, aucun saut de position). */
-.fire-mark {
-  animation: markPulse 0.95s ease-in-out infinite;
-}
-
-@keyframes markPulse {
-  0%, 100% { opacity: 0.5; }
-  50% { opacity: 1; }
-}
-
-#compInfo {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.cinfo {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  color: #fff3dd;
-  font-weight: 600;
-}
-
-.cinfo .ck {
-  font-size: 10px;
-  letter-spacing: 1.5px;
-  text-transform: uppercase;
-  color: #d8c8a8;
-}
-
-.cinfo .ck.wind { color: #9fd8c0; }
-.cinfo .ck.fire { color: #ffab72; }
-.cinfo .ck.rescue { color: #ff9aa2; }
-.cinfo.firel.on #fireTxt { color: #ff9a5b; }
-/* Ambulance pleine : le compteur passe en alerte */
-.cinfo.rescuel.on #rescueTxt { color: #ff8f98; }
-
-/* Badge « vue carte » (touche V) sous le compas */
-#mapKey {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 7px;
-  padding: 4px 10px;
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
-  box-shadow: var(--shadow);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-  text-shadow: none;
-  transition: border-color 0.15s, background 0.15s;
-}
-
-#mapKey.active {
-  background: var(--paper-hi);
-  border-color: var(--accent);
-}
-
-/* Odomètre mécanique de la console : rouleaux noirs, décimale sur rouleau clair */
 #odoWrap {
   display: flex;
   flex-direction: column;
@@ -403,319 +365,96 @@ canvas {
   display: flex;
   gap: 2px;
   padding: 3px;
-  border-radius: 4px;
-  background: #0a0c0e;
-  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.8), 0 1px 0 rgba(255, 255, 255, 0.05);
+  background: var(--paper);
+  border-radius: 6px;
 }
 
 .odo-cell {
   width: 15px;
-  padding: 3px 0;
+  padding: 2px 0 1px;
   text-align: center;
-  font-family: Consolas, monospace;
-  font-size: 15px;
-  font-weight: 700;
-  color: #eef2f5;
-  background: linear-gradient(180deg, #14171b 0%, #2c313a 50%, #14171b 100%);
-  border-radius: 2px;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
+  font: 700 15px var(--mono);
+  color: var(--paper);
+  background: var(--ink-2);
+  border-radius: 3px;
 }
 
-.odo-cell.dec {
-  color: #14171b;
-  background: linear-gradient(180deg, #c7ced4 0%, #f4f7fa 50%, #c7ced4 100%);
-}
+.odo-cell.dec { color: #fff; background: var(--red); }
 
 #odoLabel {
-  font-size: 8.5px;
-  letter-spacing: 1.5px;
+  font: 600 11px var(--label);
+  letter-spacing: 2px;
   text-transform: uppercase;
-  color: #7c848c;
-  font-weight: 700;
+  color: var(--paper-3);
 }
 
-/* ===== Bouton Paramètres + menu modal (pause) ===== */
-#gear {
-  position: fixed;
-  top: 14px;
-  right: 14px;
-  width: 40px;
-  height: 40px;
-  font-size: 20px;
-  line-height: 1;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
-  cursor: pointer;
-  z-index: 20;
-  transition: background 0.2s;
-}
+#dashSwitches { display: flex; gap: 8px; }
 
-/* Seule l'ICÔNE tourne au survol - le bouton, lui, ne bouge pas */
-#gear span {
-  display: inline-block;
-  transition: transform 0.4s ease;
-}
-
-#gear:hover {
-  background: var(--paper-hi);
-}
-
-#gear:hover span {
-  transform: rotate(60deg);
-}
-
-/* Rappel Échap sous l'engrenage */
-#gearHint {
-  position: fixed;
-  top: 58px;
-  right: 14px;
-  display: flex;
-  justify-content: flex-end;
-  z-index: 20;
-  pointer-events: none;
-}
-
-/* Roue de sélection du véhicule (maintenir Tab) */
-#vehicleWheel {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 25;
-  background: radial-gradient(circle at center, rgba(46, 32, 18, 0.2), rgba(46, 32, 18, 0.45));
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease;
-}
-
-#vehicleWheel.show {
-  opacity: 1;
-  pointer-events: auto; /* avale le clic : pas d'orbite caméra pendant le choix */
-}
-
-#vehicleWheel svg {
-  width: min(430px, 72vmin);
-  height: auto;
-  filter: drop-shadow(0 10px 30px rgba(46, 32, 18, 0.5));
-}
-
-#vehicleWheel .vw-bg {
-  fill: rgba(250, 243, 229, 0.92);
-  stroke: #8a6f50;
-  stroke-width: 1.5;
-  transition: fill 0.08s ease;
-}
-
-#vehicleWheel .vw-sector.hot .vw-bg {
-  fill: #d81f27;
-  stroke: #a5161d;
-}
-
-#vehicleWheel .vw-icon {
-  fill: var(--ink);
-}
-
-#vehicleWheel .vw-icon .vw-wh {
-  fill: #26282c;
-}
-
-#vehicleWheel .vw-name {
-  font-size: 17px;
-  font-weight: 700;
-  fill: var(--ink);
-  text-anchor: middle;
-}
-
-#vehicleWheel .vw-desc {
-  font-size: 11px;
-  fill: var(--ink-soft);
-  text-anchor: middle;
-}
-
-#vehicleWheel .vw-sector.hot .vw-icon,
-#vehicleWheel .vw-sector.hot .vw-name {
-  fill: #fff;
-}
-
-#vehicleWheel .vw-sector.hot .vw-desc {
-  fill: rgba(255, 255, 255, 0.85);
-}
-
-#vehicleWheel .vw-sector.hot .vw-icon .vw-wh {
-  fill: #4a0d10;
-}
-
-#vehicleWheel .vw-hub {
-  fill: rgba(250, 243, 229, 0.95);
-  stroke: #8a6f50;
-  stroke-width: 1.5;
-}
-
-#vehicleWheel .vw-hub-name {
-  font-size: 18px;
-  font-weight: 700;
-  fill: var(--ink);
-  text-anchor: middle;
-}
-
-#vehicleWheel .vw-hub-hint {
-  font-size: 9.5px;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  fill: var(--ink-soft);
-  text-anchor: middle;
-}
-
-#settingsOverlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(46, 32, 18, 0.45);
-  backdrop-filter: blur(2px);
-  z-index: 30;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-}
-
-#settingsOverlay.show {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-#settingsPanel {
-  width: 380px;
-  max-width: 92vw;
-  /* Hauteur STABLE : les onglets sont empilés dans la même cellule de
-     grille (.settings-panes), le panneau mesure donc toujours le plus grand
-     d'entre eux - le bas s'adapte au contenu, sans jamais bouger en
-     naviguant. En dernier recours (écran minuscule), c'est le panneau
-     ENTIER qui défile. */
-  max-height: 90vh;
-  overflow-y: auto;
+.sw {
   display: flex;
   flex-direction: column;
-  padding: 20px 22px;
-  background: linear-gradient(180deg, var(--paper-hi), var(--paper-solid));
-  border: 1.5px solid #8a6f50;
-  border-radius: 16px;
-  box-shadow: 0 12px 40px rgba(46, 32, 18, 0.5);
-  color: var(--ink);
-  transform: translateY(10px);
-  transition: transform 0.2s ease;
-}
-
-#settingsOverlay.show #settingsPanel {
-  transform: none;
-}
-
-.settings-title {
-  font-size: 20px;
-  font-weight: 700;
-  margin-bottom: 14px;
-  color: var(--ink);
-}
-
-.settings-sep {
-  margin: 14px 0 6px;
-  padding-top: 10px;
-  border-top: 1px dashed rgba(122, 95, 69, 0.5);
-  font-size: 12px;
-  letter-spacing: 1.5px;
-  text-transform: uppercase;
-  color: var(--ink-soft);
-}
-
-.settings-row {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 0;
-}
-
-.settings-row.disabled {
-  opacity: 0.4;
-  pointer-events: none;
-}
-
-.settings-label {
-  font-size: 14px;
-}
-
-.settings-row select {
-  min-width: 120px;
-  padding: 5px 8px;
+  gap: 4px;
+  width: 44px;
+  padding: 6px 2px 5px;
   color: var(--ink);
-  background: var(--paper-lo);
-  border: 1.5px solid var(--line);
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.settings-toggle {
-  min-width: 52px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-soft);
-  background: var(--paper-lo);
-  border: 1.5px solid var(--line);
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.settings-toggle.on {
-  color: #fff6e6;
-  background: var(--sage);
-  border-color: #57906f;
-}
-
-.settings-range {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.settings-range input {
-  width: 130px;
-  accent-color: var(--accent);
-}
-
-.settings-val {
-  min-width: 46px;
-  text-align: right;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-soft);
-}
-
-#settingsClose {
-  width: 100%;
-  margin-top: 18px;
-  padding: 10px;
-  font-size: 14px;
-  font-weight: 700;
-  color: #fff6e6;
-  background: var(--accent);
-  border: none;
+  background: var(--paper-2);
+  border: 2.5px solid var(--paper-3);
   border-radius: 10px;
-  cursor: pointer;
+  box-shadow: 0 4px 0 #120c1c;
+  transition: transform 0.08s, box-shadow 0.08s, background 0.1s, opacity 0.12s;
 }
 
-#settingsClose:hover {
-  background: #f0793a;
+.sw-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
 }
 
-/* ===== Talkie-walkie (bas-gauche), agrandi : combiné rugueux dont l'ÉCRAN
-   phosphore affiche les commandes de l'unité. Les lignes clignotent à l'appui. ===== */
+.sw-key {
+  font: 800 11px/14px var(--label);
+  letter-spacing: 1px;
+  color: var(--ink-2);
+}
+
+.sw.disabled { opacity: 0.35; }
+
+/* Enclenché : le bouton s'enfonce, sa couleur métier s'allume (aplat franc) */
+.sw.on { transform: translateY(3px); box-shadow: 0 1px 0 #120c1c; }
+.sw.gyro.on { color: #fff; background: var(--blue); border-color: #89a9ff; }
+.sw.gyro.on .sw-key { color: #fff; }
+.sw.siren.on { color: #fff; background: var(--red); border-color: #ff9b8f; animation: swSiren 0.6s steps(1) infinite; }
+.sw.siren.on .sw-key { color: #fff; }
+@keyframes swSiren { 50% { background: var(--orange); } }
+.sw.lights.on { color: var(--ink); background: var(--yellow); border-color: #fff0a8; }
+
+#dashWarn { display: flex; align-items: center; gap: 7px; }
+
+.warn-lbl {
+  font: 800 12px var(--label);
+  letter-spacing: 2px;
+  color: var(--paper-3);
+}
+
+.lamp {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink-2);
+  border: 2.5px solid var(--paper-3);
+}
+
+.lamp.fire.on {
+  background: var(--orange);
+  border-color: #fff;
+  animation: firePulse 0.9s steps(1) infinite;
+}
+@keyframes firePulse { 50% { background: var(--red); } }
+
+/* =============================================================================
+   TALKIE-WALKIE : boîtier jaune sécurité, écran LCD vert, clavier d'encre
+   ========================================================================== */
 #radio {
   position: fixed;
   left: 18px;
@@ -725,68 +464,45 @@ canvas {
   z-index: 5;
 }
 
-/* Combiné portatif type FH de secours : antenne segmentée, pédale PTT orange
-   sur le flanc, molette de canal, écran phosphore à HAUTEUR FIXE (le talkie
-   ne change JAMAIS de taille), clavier gravé et grille de haut-parleur. */
 .radio {
   position: relative;
-  width: 138px;
-  padding-top: 26px; /* place pour l'antenne */
-  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.55));
+  width: 142px;
+  padding-top: 26px;
 }
 
-/* Antenne caoutchouc segmentée */
 .radio-antenna {
   position: absolute;
   top: 0;
-  left: 15px;
-  width: 8px;
-  height: 33px;
-  border-radius: 4px 4px 2px 2px;
-  background: repeating-linear-gradient(180deg, #3d434a 0 5px, #23272c 5px 9px);
-  border: 1px solid #101215;
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.1);
-}
-.radio-antenna::after { /* embout */
-  content: "";
-  position: absolute;
-  top: -4px;
-  left: -1px;
-  width: 8px;
-  height: 7px;
-  border-radius: 4px 4px 1px 1px;
-  background: #14161a;
-  border: 1px solid #0b0c0f;
+  left: 18px;
+  width: 11px;
+  height: 36px;
+  background: var(--ink);
+  border-radius: 6px 6px 2px 2px;
 }
 
-/* Pédale d'émission (PTT) : la touche orange emblématique, sur le flanc */
 .radio-ptt {
   position: absolute;
   top: 84px;
-  left: -5px;
-  width: 7px;
-  height: 36px;
-  border-radius: 4px 0 0 4px;
-  background: linear-gradient(90deg, #e8641f, #b8490f);
-  border: 1px solid #7c3208;
+  left: -7px;
+  width: 9px;
+  height: 38px;
+  background: var(--red);
+  border: var(--ol);
   border-right: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  border-radius: 6px 0 0 6px;
 }
 
-/* Corps : polymère anthracite, reflet en haut, ombre portée interne */
 .radio-body {
   position: relative;
   width: 100%;
-  padding: 9px 10px 10px;
-  background: linear-gradient(160deg, #363c43 0%, #23272c 40%, #14161a 100%);
-  border: 1.5px solid #0e1013;
-  border-radius: 12px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    inset 0 -14px 24px rgba(0, 0, 0, 0.45);
+  box-sizing: border-box;
+  padding: 9px 10px 11px;
+  background: var(--yellow);
+  border: var(--ol);
+  border-radius: 18px 18px 22px 22px;
+  box-shadow: 6px 7px 0 var(--drop);
 }
 
-/* Bandeau du haut : LED d'émission, marquage, molette de canal */
 .radio-top {
   display: flex;
   align-items: center;
@@ -796,21 +512,18 @@ canvas {
 }
 
 .radio-led {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  background: #3a2020;
-  border: 1px solid #101114;
-  box-shadow: inset 0 0 2px rgba(0, 0, 0, 0.6);
+  background: var(--ink-2);
+  border: 2px solid var(--ink);
 }
 
 .radio-brand {
-  font-size: 7.5px;
-  letter-spacing: 1.1px;
-  font-weight: 700;
-  color: #868e97;
-  text-transform: uppercase;
-  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+  font: 800 10.5px var(--label);
+  letter-spacing: 1px;
+  white-space: nowrap;
+  color: var(--ink);
 }
 
 .radio-knob {
@@ -818,41 +531,33 @@ canvas {
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background:
-    repeating-conic-gradient(#31363c 0 14deg, #202329 14deg 28deg);
-  border: 1px solid #0d0f12;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.15);
+  background: var(--ink);
 }
-.radio-knob::after { /* repère de canal */
+.radio-knob::after {
   content: "";
   position: absolute;
-  top: 1.5px;
+  top: 2px;
   left: 6px;
-  width: 2px;
+  width: 3px;
   height: 5px;
-  border-radius: 1px;
-  background: #e8641f;
+  border-radius: 2px;
+  background: var(--yellow);
 }
 
-/* Écran phosphore : HAUTEUR FIXE - lignes en haut, message réservé en
-   permanence, pied fréquence/signal. Rien ne fait jamais bouger le boîtier. */
+/* Écran LCD : HAUTEUR FIXE, le boîtier ne change jamais de taille */
 .radio-screen {
   position: relative;
   height: 152px;
   display: flex;
   flex-direction: column;
   padding: 6px 7px;
-  border-radius: 6px;
-  background:
-    radial-gradient(120% 90% at 50% 0%, rgba(90, 220, 130, 0.08), transparent 60%),
-    #081209;
-  border: 1px solid #1d3a26;
-  box-shadow:
-    inset 0 0 16px rgba(60, 200, 110, 0.13),
-    inset 0 2px 6px rgba(0, 0, 0, 0.6),
-    0 1px 0 rgba(255, 255, 255, 0.05);
+  background: var(--lcd);
+  border: var(--ol);
+  border-radius: 8px;
   overflow: hidden;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--mono);
+  color: var(--lcd-ink);
+  transition: background 0.2s;
 }
 
 .rs-head {
@@ -861,13 +566,13 @@ canvas {
   justify-content: space-between;
   padding-bottom: 3px;
   margin-bottom: 4px;
-  border-bottom: 1px dashed #1d3a26;
-  font-size: 8px;
-  letter-spacing: 0.5px;
+  border-bottom: 1.5px solid rgba(35, 44, 22, 0.45);
+  font-size: 8.5px;
   font-weight: 700;
-  color: #4c9865;
+  letter-spacing: 0.5px;
 }
-.rs-ch { color: #3c7a52; }
+
+.rs-unit.full { color: var(--red-d); }
 
 .rs-rows {
   flex: 1 1 auto;
@@ -885,11 +590,9 @@ canvas {
   padding: 1px 2px;
   border-radius: 3px;
   font-size: 9.5px;
-  font-weight: 600;
-  color: #74f79a;
-  text-shadow: 0 0 5px rgba(116, 247, 154, 0.45);
-  transition: background 0.15s;
+  font-weight: 700;
 }
+
 .rk-key {
   flex-shrink: 0;
   min-width: 28px;
@@ -897,492 +600,684 @@ canvas {
   text-align: center;
   border-radius: 3px;
   font-size: 9px;
-  font-weight: 700;
-  color: #0a150d;
-  background: #5ad07f;
-  text-shadow: none;
-  box-shadow: 0 0 6px rgba(90, 208, 127, 0.5);
+  color: var(--lcd);
+  background: var(--lcd-ink);
 }
+
 .rk-lbl {
   flex: 1;
   text-transform: uppercase;
-  letter-spacing: 0.2px;
   line-height: 1.15;
 }
 
-/* Clignotement de la ligne quand on presse sa touche */
 .rk-row.flash { animation: rkFlash 0.5s ease-out; }
-@keyframes rkFlash {
-  0% { background: rgba(116, 247, 154, 0.6); }
-  100% { background: transparent; }
-}
+@keyframes rkFlash { 0% { background: var(--lcd-ink); color: var(--lcd); } 100% { background: transparent; } }
 
-/* Dernier message reçu : zone RÉSERVÉE en permanence (2 lignes), estompée
-   au repos, pleine luminosité pendant l'émission - aucun redimensionnement */
 .rs-msg {
   flex: 0 0 auto;
   height: 22px;
   overflow: hidden;
   margin-top: 4px;
   padding-top: 3px;
-  border-top: 1px dashed #1d3a26;
+  border-top: 1.5px solid rgba(35, 44, 22, 0.45);
   font-size: 8.5px;
-  font-weight: 600;
-  color: #9dffbe;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.3px;
   line-height: 1.18;
-  text-shadow: 0 0 5px rgba(116, 247, 154, 0.5);
-  opacity: 0.38;
+  opacity: 0.45;
   transition: opacity 0.25s;
 }
-#radio.tx .rs-msg { opacity: 1; }
 
-/* Pied d'écran : barres de signal, fréquence, RX/TX */
+#radio.tx .rs-msg { opacity: 1; }
+#radio.tx .radio-screen { background: var(--lcd-hi); }
+
 .rs-foot {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 6px;
   padding-top: 3px;
-  border-top: 1px dashed #1d3a26;
+  border-top: 1.5px solid rgba(35, 44, 22, 0.45);
   font-size: 7.5px;
   font-weight: 700;
-  letter-spacing: 0.6px;
-  color: #3c7a52;
 }
+
 .rs-freq { flex: 1; }
-.rs-sig {
-  display: flex;
-  align-items: flex-end;
-  gap: 1.5px;
-  height: 8px;
-}
-.rs-sig i {
-  width: 2.5px;
-  border-radius: 1px;
-  background: #4c9865;
-  transform-origin: bottom;
-}
+.rs-sig { display: flex; align-items: flex-end; gap: 1.5px; height: 8px; }
+.rs-sig i { width: 2.5px; background: var(--lcd-ink); transform-origin: bottom; }
 .rs-sig i:nth-child(1) { height: 3px; }
 .rs-sig i:nth-child(2) { height: 4.5px; }
 .rs-sig i:nth-child(3) { height: 6px; }
-.rs-sig i:nth-child(4) { height: 8px; opacity: 0.35; }
-#radio.tx .rs-sig i {
-  background: #74f79a;
-  opacity: 1;
-  animation: sigDance 0.55s ease-in-out infinite alternate;
-}
+.rs-sig i:nth-child(4) { height: 8px; opacity: 0.3; }
+#radio.tx .rs-sig i { opacity: 1; animation: sigDance 0.55s ease-in-out infinite alternate; }
 #radio.tx .rs-sig i:nth-child(2) { animation-delay: 0.12s; }
 #radio.tx .rs-sig i:nth-child(3) { animation-delay: 0.24s; }
 #radio.tx .rs-sig i:nth-child(4) { animation-delay: 0.36s; }
-@keyframes sigDance {
-  from { transform: scaleY(0.45); }
-  to { transform: scaleY(1.1); }
-}
+@keyframes sigDance { from { transform: scaleY(0.45); } to { transform: scaleY(1.1); } }
 .rs-rx::after { content: "RX"; }
-#radio.tx .rs-rx::after {
-  content: "TX";
-  color: #ffb37a;
-  text-shadow: 0 0 5px rgba(255, 150, 80, 0.6);
-}
+#radio.tx .rs-rx::after { content: "TX"; color: var(--red-d); }
+.rs-scan { display: none; }
 
-/* Lignes de balayage de l'écran */
-.rs-scan {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: repeating-linear-gradient(180deg, transparent 0 2px, rgba(0, 0, 0, 0.18) 2px 3px);
-}
-
-/* Clavier : les touches d'unité gravées (A E W / T X R) */
 .radio-pad {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 5px;
   margin-top: 8px;
-  padding: 0 1px;
 }
+
 .pad-btn {
-  height: 14px;
+  height: 15px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
-  background: linear-gradient(180deg, #3d434a, #23262b);
-  border: 1px solid #101214;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1.5px 0 rgba(0, 0, 0, 0.55);
-}
-.pad-btn i {
-  font-style: normal;
-  font-size: 7px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  color: #99a1aa;
-  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.7);
+  background: var(--ink);
+  border-radius: 5px;
 }
 
-/* Grille de haut-parleur, en bas comme sur les vrais portatifs */
+.pad-btn i {
+  font: normal 800 9px var(--label);
+  letter-spacing: 0.5px;
+  color: var(--paper);
+}
+
 .radio-grille {
   margin-top: 8px;
   height: 22px;
-  border-radius: 5px;
-  background: repeating-linear-gradient(180deg, #0f1114 0 2.5px, #2b3036 2.5px 5px);
-  border: 1px solid #0d0f12;
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.55);
+  border-radius: 6px;
+  background: repeating-linear-gradient(180deg, var(--ink) 0 3px, transparent 3px 6px);
 }
 
-/* LED d'émission : clignote vert en réception/émission */
-#radio.tx .radio-led {
-  animation: txblink 0.5s steps(1) infinite;
-}
-@keyframes txblink {
-  0%, 49% { background: #46c46a; box-shadow: 0 0 6px #46c46a; }
-  50%, 100% { background: #223; box-shadow: none; }
-}
+#radio.tx .radio-led { animation: txblink 0.5s steps(1) infinite; }
+@keyframes txblink { 0%, 49% { background: var(--red); } 50%, 100% { background: var(--ink-2); } }
 
-/* ===== Barre d'outils RTS (vue aérienne) ===== */
-#toolbar {
-  position: fixed;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%) translateY(140%);
-  display: flex;
-  gap: 8px;
-  padding: 8px 10px;
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 14px;
-  backdrop-filter: blur(3px);
-  box-shadow: var(--shadow);
-  user-select: none;
-  pointer-events: none;
-  z-index: 6;
-  transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.25, 1);
-}
-
-#toolbar.show {
-  transform: translateX(-50%);
-}
-
-.tool-slot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  width: 74px;
-  padding: 7px 4px 6px;
-  background: var(--paper-lo);
-  border: 1.5px solid rgba(122, 95, 69, 0.4);
-  border-radius: 10px;
-  position: relative;
-  transition: border-color 0.15s, background 0.15s, transform 0.15s;
-}
-
-.tool-slot.active {
-  background: var(--paper-hi);
-  border-color: var(--accent);
-  transform: translateY(-3px);
-  box-shadow: 0 4px 12px rgba(58, 40, 24, 0.3), 0 0 8px rgba(232, 100, 31, 0.3);
-}
-
-.tool-slot kbd {
-  position: absolute;
-  top: -7px;
-  left: -5px;
-  padding: 1px 6px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #f3e7cd;
-  background: #5d4530;
-  border: 1px solid #3a2817;
-  border-radius: 5px;
-}
-
-.tool-slot .tool-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  color: var(--ink-soft); /* les icônes SVG héritent via currentColor */
-}
-
-.tool-slot.active .tool-icon {
-  color: var(--accent);
-}
-
-.tool-slot .tool-label {
-  font-size: 10.5px;
-  color: var(--ink-soft);
-  font-weight: 600;
-}
-
-.tool-slot.active .tool-label {
-  color: var(--ink);
-}
-
-/* ===== Panneau des commandes contextuelles (droite), glissant ===== */
+/* =============================================================================
+   AIDE AUX COMMANDES : post-it scotché à droite, écrit au feutre
+   ========================================================================== */
 #controls {
   position: fixed;
-  right: 16px;
+  right: 22px;
   top: 50%;
-  transform: translateY(-50%);
+  transform: translateY(-50%) rotate(1.2deg);
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 12px 14px;
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 14px;
-  backdrop-filter: blur(3px);
-  box-shadow: var(--shadow);
+  gap: 3px;
+  min-width: 190px;
+  padding: 18px 16px 14px;
+  background: var(--postit);
+  box-shadow: 6px 8px 0 var(--drop);
   user-select: none;
   pointer-events: none;
   z-index: 5;
-  /* Glisse hors de l'écran vers la droite quand masqué (touche H) */
   transition: transform 0.4s cubic-bezier(0.2, 0.7, 0.25, 1), opacity 0.3s ease;
 }
 
+/* ruban adhésif en haut */
+#controls::before {
+  content: "";
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  width: 82px;
+  height: 22px;
+  margin-left: -41px;
+  background: rgba(245, 233, 200, 0.8);
+  border-left: 2px dashed rgba(42, 31, 61, 0.2);
+  border-right: 2px dashed rgba(42, 31, 61, 0.2);
+  transform: rotate(-4deg);
+}
+
 #controls.hidden {
-  transform: translateY(-50%) translateX(calc(100% + 24px));
+  transform: translateY(-50%) translateX(calc(100% + 40px)) rotate(8deg);
   opacity: 0;
 }
 
 .crow {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
+  gap: 9px;
+  font: 500 20px/1.15 var(--hand);
   color: var(--ink);
 }
 
-.crow span {
-  flex: 1;
-}
-
-.crow kbd {
-  flex-shrink: 0;
-  min-width: 30px;
-  padding: 2px 7px;
-  text-align: center;
-  font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 11px;
-  font-weight: 700;
-  color: #f3e7cd;
-  background: #5d4530;
-  border: 1px solid #3a2817;
-  border-bottom-width: 2px;
-  border-radius: 6px;
-}
+.crow span { flex: 1; }
+.crow kbd { flex-shrink: 0; }
 
 #controlsHint {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
-  padding: 5px 11px;
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
-  color: var(--ink-soft);
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: var(--shadow);
+  right: 18px;
+  bottom: 18px;
+  padding: 3px 12px 4px;
+  font: 700 19px/1 var(--hand);
+  color: var(--ink);
+  background: var(--postit);
+  box-shadow: 4px 5px 0 var(--drop);
+  transform: rotate(-3deg);
   user-select: none;
   pointer-events: none;
   z-index: 5;
-  /* Apparaît en fondu seulement quand le panneau est masqué */
   opacity: 0;
   transition: opacity 0.3s ease;
 }
 
-#controlsHint.show {
-  opacity: 1;
-}
+#controlsHint.show { opacity: 1; }
 
-/* --- Multijoueur : bouton 👥 à gauche de l'engrenage + panneau salon --- */
-#mpBtn {
+/* =============================================================================
+   JETONS haut-droite (multijoueur, paramètres) + rappels
+   ========================================================================== */
+#gear, #mpBtn {
   position: fixed;
   top: 14px;
-  right: 62px;
-  width: 40px;
-  height: 40px;
+  width: 46px;
+  height: 46px;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0;
   color: var(--ink);
   background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+  border: var(--ol);
+  border-radius: 50%;
+  box-shadow: 4px 5px 0 var(--drop);
+  cursor: pointer;
+  z-index: 20;
+  transition: transform 0.12s, box-shadow 0.12s, background 0.12s;
+}
+
+#gear { right: 16px; font-size: 24px; line-height: 1; }
+#mpBtn { right: 72px; }
+
+#gear:hover, #mpBtn:hover {
+  transform: translate(-1px, -2px);
+  box-shadow: 6px 8px 0 var(--drop);
+  background: #fff;
+}
+
+#gear span { display: inline-block; transition: transform 0.4s ease; }
+#gear:hover span { transform: rotate(60deg); }
+
+#mpBtn svg { width: 26px; height: 26px; display: block; }
+#mpBtn.on { background: var(--olive); }
+
+#gearHint {
+  position: fixed;
+  top: 64px;
+  right: 10px;
+  z-index: 20;
+  pointer-events: none;
+  font: 700 18px var(--hand);
+  color: #fff;
+  text-shadow:
+    1.5px 0 0 var(--ink), -1.5px 0 0 var(--ink), 0 1.5px 0 var(--ink), 0 -1.5px 0 var(--ink),
+    2px 3px 0 var(--drop);
+  transform: rotate(-4deg);
+}
+
+/* Le rappel est une note, pas une touche : la capsule s'efface */
+#gearHint kbd {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  text-transform: lowercase;
+}
+
+/* =============================================================================
+   VUE TACTIQUE : aimants du tableau de situation + étiquettes
+   ========================================================================== */
+#toolbar {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%) translateY(170%);
+  display: flex;
+  gap: 18px;
+  padding: 0;
+  user-select: none;
+  pointer-events: none;
+  z-index: 6;
+  transition: transform 0.45s cubic-bezier(0.2, 0.7, 0.25, 1);
+}
+
+#toolbar.show { transform: translateX(-50%); }
+
+.tool-slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 78px;
+  transition: transform 0.15s;
+}
+
+/* L'aimant : disque coloré cerclé d'encre */
+.tool-slot .tool-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  color: #fff;
+  background: var(--tool, var(--red));
+  border: var(--ol);
+  border-radius: 50%;
+  box-shadow: 4px 5px 0 var(--drop);
+  transition: box-shadow 0.15s, transform 0.15s;
+}
+
+.tool-slot .tool-icon svg { width: 26px; height: 26px; }
+.tool-slot:nth-child(1) { --tool: var(--red); }
+.tool-slot:nth-child(2) { --tool: var(--yellow-d); }
+.tool-slot:nth-child(3) { --tool: var(--blue); }
+.tool-slot:nth-child(4) { --tool: var(--orange); }
+
+.tool-slot kbd {
+  position: absolute;
+  top: -6px;
+  left: 6px;
+  z-index: 1;
+}
+
+.tool-slot .tool-label {
+  font: 700 19px/1 var(--hand);
+  color: #fff;
+  text-shadow:
+    1.5px 0 0 var(--ink), -1.5px 0 0 var(--ink), 0 1.5px 0 var(--ink), 0 -1.5px 0 var(--ink),
+    2px 3px 0 var(--drop);
+}
+
+.tool-slot:not(.active) .tool-icon { filter: saturate(0.55) brightness(0.95); }
+
+/* Aimant choisi : décollé du tableau, ombre plus longue */
+.tool-slot.active { transform: translateY(-6px); }
+.tool-slot.active .tool-icon { box-shadow: 7px 10px 0 var(--drop); transform: rotate(-6deg) scale(1.08); }
+
+/* Étiquette qui suit la souris (vue tactique) */
+#dropBadge {
+  position: fixed;
+  display: none;
+  padding: 2px 10px 3px;
+  font: 700 19px var(--hand);
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  box-shadow: 3px 4px 0 var(--drop);
+  transform: rotate(-2deg);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 10;
+}
+
+#smokeToggle {
+  position: fixed;
+  top: 104px;
+  right: 16px;
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 12px 4px 8px;
+  font: 700 19px/1 var(--hand);
+  color: var(--ink);
+  background: rgba(245, 233, 200, 0.94);
+  border: none;
+  border-left: 2px dashed rgba(42, 31, 61, 0.25);
+  border-right: 2px dashed rgba(42, 31, 61, 0.25);
+  box-shadow: 3px 4px 0 var(--drop);
+  transform: rotate(2deg);
   cursor: pointer;
   z-index: 20;
 }
 
-#mpBtn svg {
-  width: 23px;
-  height: 23px;
-  display: block;
-}
+#smokeToggle.off { background: var(--paper-3); }
+#smokeToggle.off span { text-decoration: line-through 2px var(--red); }
 
-#mpBtn:hover {
-  background: var(--paper-hi);
-}
-
-/* Connecté : liseré vert sauge, comme une validation */
-#mpBtn.on {
-  border-color: var(--sage);
-  box-shadow: 0 0 0 1.5px var(--sage), var(--shadow);
-}
-
-#mpPanel {
+/* =============================================================================
+   ROUE DU VÉHICULE (Tab) : disque de papier, secteur choisi en jaune
+   ========================================================================== */
+#vehicleWheel {
   position: fixed;
-  top: 62px;
-  right: 14px;
-  width: 232px;
-  padding: 14px 16px;
-  background: linear-gradient(180deg, var(--paper-hi), var(--paper-solid));
-  border: 1.5px solid #8a6f50;
-  border-radius: 14px;
-  box-shadow: var(--shadow);
-  color: var(--ink);
-  z-index: 25;
-  display: none;
-}
-
-#mpPanel.show {
-  display: block;
-}
-
-#mpPanel .settings-title {
-  font-size: 16px;
-  margin-bottom: 10px;
-}
-
-.mp-row {
+  inset: 0;
   display: flex;
-  gap: 8px;
-  margin-bottom: 8px;
+  align-items: center;
+  justify-content: center;
+  z-index: 25;
+  background: rgba(42, 31, 61, 0.32);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
 }
 
-#mpNick,
-#mpCode {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 8px;
-  font: inherit;
-  font-weight: 700;
+#vehicleWheel.show { opacity: 1; pointer-events: auto; }
+
+#vehicleWheel svg {
+  width: min(440px, 74vmin);
+  height: auto;
+  overflow: visible;
+  filter: drop-shadow(8px 10px 0 var(--drop));
+}
+
+#vehicleWheel .vw-bg {
+  fill: var(--paper);
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  transition: fill 0.08s ease;
+}
+
+#vehicleWheel .vw-sector.hot .vw-bg { fill: var(--yellow); }
+#vehicleWheel .vw-icon { fill: var(--red); stroke: var(--ink); stroke-width: 1.6; stroke-linejoin: round; }
+#vehicleWheel .vw-icon .vw-wh { fill: var(--ink); stroke: none; }
+
+#vehicleWheel .vw-name {
+  font: 800 16px var(--label);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  fill: var(--ink);
+  text-anchor: middle;
+}
+
+#vehicleWheel .vw-desc {
+  font: 700 17px var(--hand);
+  fill: var(--ink-2);
+  text-anchor: middle;
+}
+
+#vehicleWheel .vw-hub { fill: var(--ink); stroke: var(--ink); stroke-width: 3; }
+
+#vehicleWheel .vw-hub-name {
+  font: 800 19px var(--label);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  fill: var(--paper);
+  text-anchor: middle;
+}
+
+#vehicleWheel .vw-hub-hint {
+  font: 700 15px var(--hand);
+  fill: var(--yellow);
+  text-anchor: middle;
+}
+
+/* =============================================================================
+   PARAMÈTRES : fiche d'intervention sur planchette à pince
+   La planchette est dessinée par des ombres « spread » autour de la feuille
+   (aucun élément en plus), la pince par ::before.
+   ========================================================================== */
+#settingsOverlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(42, 31, 61, 0.42);
+  z-index: 30;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+#settingsOverlay.show { opacity: 1; pointer-events: auto; }
+
+#settingsPanel {
+  position: relative;
+  width: 410px;
+  max-width: 86vw;
+  max-height: 84vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 24px 20px;
+  color: var(--ink);
+  background: var(--paper);
+  border-radius: 4px;
+  box-shadow:
+    0 0 0 2px rgba(42, 31, 61, 0.25),
+    0 0 0 16px var(--board),
+    0 0 0 18.5px var(--ink),
+    12px 14px 0 18.5px var(--drop);
+  transform: translateY(14px) rotate(-1.2deg);
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.3, 1.2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-3) transparent;
+}
+
+#settingsOverlay.show #settingsPanel { transform: rotate(-0.6deg); }
+
+/* La pince : barre d'encre au sommet de la planchette */
+#settingsPanel::before {
+  content: "";
+  position: sticky;
+  top: -26px;
+  display: block;
+  align-self: center;
+  width: 130px;
+  height: 22px;
+  margin: -42px 0 16px;
+  background: var(--ink-2);
+  border: var(--ol);
+  border-radius: 8px 8px 14px 14px;
+  box-shadow: inset 0 -5px 0 rgba(0, 0, 0, 0.18);
+  flex: 0 0 auto;
+}
+
+/* En-tête de formulaire imprimé + titre écrit à la main */
+.settings-title {
+  position: relative;
+  font: 700 34px/1 var(--hand);
+  color: var(--ink);
+  margin: 4px 0 14px;
+  padding-top: 18px;
+}
+
+.settings-title::before {
+  content: "SDIS 33 · FICHE D'INTERVENTION";
+  position: absolute;
+  top: 0;
+  left: 0;
+  font: 800 11px var(--label);
+  letter-spacing: 2px;
+  color: var(--ink-2);
+}
+
+.settings-sep {
+  margin: 14px 0 6px;
+  padding-top: 10px;
+  border-top: 2px dashed var(--ink-3);
+  font: 800 12px var(--label);
   letter-spacing: 2px;
   text-transform: uppercase;
-  color: var(--ink);
-  background: var(--paper-hi);
-  border: 1.5px solid var(--line);
-  border-radius: 8px;
-  outline: none;
+  color: var(--ink-2);
 }
 
-#mpNick:focus,
-#mpCode:focus {
-  border-color: var(--gold);
-}
-
-.mp-act {
-  padding: 6px 10px;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.mp-act:hover {
-  background: var(--paper-hi);
-}
-
-.mp-wide {
-  width: 100%;
-  margin-bottom: 8px;
-}
-
-#mpStatus {
-  margin: 4px 0 8px;
-  font-size: 12.5px;
-  color: var(--ink-soft);
-}
-
-/* --- Compteur de performances (F3) --- */
-#perf {
-  position: fixed;
-  left: 12px;
-  bottom: 12px;
-  z-index: 40;
-  padding: 8px 11px;
-  font: 12px/1.5 Consolas, "Cascadia Mono", monospace;
-  white-space: pre-line;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
-  box-shadow: var(--shadow);
-  pointer-events: none;
-}
-
-/* --- Paramètres en onglets --- */
+/* Intercalaires : onglets de couleur, celui ouvert est relevé */
 .settings-tabs {
   display: flex;
-  gap: 12px;
-  margin-bottom: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px dashed rgba(122, 95, 69, 0.5);
+  gap: 6px;
+  margin-bottom: 10px;
+  border-bottom: var(--ol);
 }
 
 .settings-tab {
   flex: 1;
-  padding: 7px 4px;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-soft);
-  background: transparent;
-  border: 1.5px solid transparent;
-  border-radius: 9px;
+  padding: 6px 4px 4px;
+  font: 800 13px var(--label);
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: var(--tab, var(--paper-2));
+  border: var(--ol);
+  border-bottom: none;
+  border-radius: 9px 9px 0 0;
+  cursor: pointer;
+  transform: translateY(4px);
+  transition: transform 0.12s;
+}
+
+.settings-tab:nth-child(1) { --tab: #ffb8a8; }
+.settings-tab:nth-child(2) { --tab: var(--postit); }
+.settings-tab:nth-child(3) { --tab: #d8d27a; }
+.settings-tab:nth-child(4) { --tab: #cfc4ff; }
+.settings-tab:hover { transform: translateY(1px); }
+.settings-tab.active { transform: translateY(0); padding-bottom: 8px; margin-bottom: -2.5px; }
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 3px 0;
+  border-bottom: 1.5px dotted var(--ink-3);
+}
+
+.settings-row.disabled { opacity: 0.35; pointer-events: none; }
+
+.settings-label {
+  font: 600 15px var(--label);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+/* Liste : réponse écrite à la main, soulignée, flèche griffonnée */
+.settings-row select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 128px;
+  padding: 0 24px 0 4px;
+  font: 700 22px/1.2 var(--hand);
+  color: var(--blue);
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 10'%3E%3Cpath d='M1.5 2.5 L7 8 L12.5 2' fill='none' stroke='%232a1f3d' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 4px center / 13px 9px;
+  border: none;
+  border-bottom: 2px solid var(--ink);
+  border-radius: 0;
+  cursor: pointer;
+  outline: none;
+}
+
+.settings-row select option { font: 600 15px var(--label); color: var(--ink); }
+
+/* Case à cocher de formulaire : coche au stylo bleu, de travers */
+.settings-toggle {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font: 700 30px/20px var(--hand);
+  color: var(--blue);
+  background: #fff;
+  border: var(--ol);
+  border-radius: 3px;
+  cursor: pointer;
+  overflow: visible;
+  text-align: center;
+}
+
+.settings-toggle.on { transform: rotate(-4deg); }
+.settings-toggle:hover { background: var(--paper-2); }
+
+/* Curseur : une règle graduée, la valeur notée au stylo */
+.settings-range { display: flex; align-items: center; gap: 10px; }
+
+.settings-range input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 140px;
+  height: 18px;
+  margin: 0;
+  background:
+    repeating-linear-gradient(90deg, var(--ink) 0 1.5px, transparent 1.5px 14px) left bottom / 100% 7px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) left bottom / 100% 2px no-repeat;
   cursor: pointer;
 }
 
-.settings-tab:hover {
-  background: var(--paper-hi);
+.settings-range input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 18px;
+  background: var(--red);
+  border: 2px solid var(--ink);
+  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+  cursor: grab;
 }
 
-.settings-tab.active {
-  color: var(--ink);
-  background: var(--paper-hi);
-  border-color: var(--line);
-  box-shadow: 0 1px 3px rgba(58, 40, 24, 0.18);
+.settings-range input::-moz-range-thumb {
+  width: 14px;
+  height: 16px;
+  background: var(--red);
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  cursor: grab;
 }
+
+.settings-val {
+  min-width: 52px;
+  text-align: right;
+  font: 700 21px var(--hand);
+  color: var(--blue);
+}
+
+/* « Reprendre » : un coup de tampon rouge */
+#settingsClose {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-top: 16px;
+  padding: 4px 26px 2px;
+  font: 800 24px var(--label);
+  letter-spacing: 4px;
+  text-transform: uppercase;
+  color: var(--red);
+  background: transparent;
+  border: 4px double var(--red);
+  border-radius: 8px;
+  transform: rotate(-3deg);
+  cursor: pointer;
+  transition: transform 0.1s, background 0.1s;
+}
+
+#settingsClose:hover { background: rgba(229, 55, 42, 0.1); transform: rotate(-3deg) scale(1.04); }
+#settingsClose:active { transform: rotate(-3deg) scale(0.96); }
+
+/* Carte graphique utilisée : note manuscrite, en rouge si puce intégrée */
+.settings-gpu { padding: 8px 0 8px; }
+.settings-gpu-name { font: 600 14px var(--label); letter-spacing: 0.5px; text-transform: uppercase; color: var(--ink-2); }
+.settings-gpu.warn .settings-gpu-name { color: var(--red-d); }
+.settings-gpu-help {
+  margin-top: 4px;
+  font: 500 19px/1.1 var(--hand);
+  color: var(--red-d);
+}
+
+/* --- Onglets empilés : le panneau mesure le plus grand, rien ne saute --- */
+#settingsPanel .settings-title,
+#settingsPanel .settings-tabs { flex: 0 0 auto; }
+
+.settings-panes { display: grid; }
+
+.settings-pane {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+/* IMPORTANT : aucun transform au REPOS (sinon barre de défilement fantôme) */
+.settings-pane.from-right { transform: translateX(16px); }
+.settings-pane.from-left { transform: translateX(-16px); }
+.settings-pane.show { visibility: visible; opacity: 1; transform: none; }
 
 /* --- Onglet Brigade : composeur par glisser-déposer --- */
 .bg-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin: 2px 0 10px;
+  margin: 4px 0 10px;
 }
 
-.bg-head b { font-size: 14px; }
+.bg-head b { font: 800 15px var(--label); letter-spacing: 1px; text-transform: uppercase; }
+.bg-head span { font: 700 21px var(--hand); color: var(--blue); }
 
-.bg-head span {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--ink-soft);
-}
-
-.bg-pal {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-}
+.bg-pal { display: flex; gap: 8px; margin-bottom: 12px; }
 
 .bg-card {
   flex: 1;
@@ -1390,195 +1285,159 @@ canvas {
   flex-direction: column;
   align-items: center;
   gap: 1px;
-  padding: 8px 4px 7px;
-  background: linear-gradient(180deg, var(--paper-hi), var(--paper-solid));
-  border: 1.5px solid var(--line);
-  border-radius: 11px;
+  padding: 7px 4px 6px;
+  background: #fff;
+  border: var(--ol);
+  border-radius: 8px;
+  box-shadow: 3px 4px 0 var(--drop);
   cursor: grab;
   user-select: none;
-  box-shadow: 0 2px 5px rgba(58, 40, 24, 0.18);
+  transition: transform 0.1s, box-shadow 0.1s;
 }
 
-.bg-card:hover {
-  border-color: var(--gold);
-  transform: translateY(-1px);
-}
-
+.bg-card:hover { transform: translate(-1px, -2px); box-shadow: 5px 6px 0 var(--drop); }
 .bg-card:active { cursor: grabbing; }
+.bg-card b { font: 800 14px var(--label); letter-spacing: 1px; color: var(--ink); }
+.bg-card span { font: 600 16px/1 var(--hand); color: var(--ink-2); }
 
-.bg-card b { font-size: 12.5px; color: var(--ink); }
+.bg-ico { width: 48px; height: 26px; display: block; }
 
-.bg-card span { font-size: 10.5px; color: var(--ink-soft); }
-
-.bg-ico {
-  width: 48px;
-  height: 26px;
-  display: block;
-}
-
-.bg-grid {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 7px;
-}
+.bg-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; }
 
 .bg-slot {
   height: 38px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1.5px dashed rgba(122, 95, 69, 0.45);
-  border-radius: 9px;
-  background: rgba(122, 95, 69, 0.06);
+  border: 2px dashed var(--ink-3);
+  border-radius: 7px;
   user-select: none;
 }
 
-.bg-slot .bg-n {
-  font-size: 11px;
-  font-weight: 700;
-  color: rgba(122, 95, 69, 0.55);
-}
+.bg-slot .bg-n { font: 700 18px var(--hand); color: var(--ink-3); }
 
 .bg-slot.filled {
-  border-style: solid;
-  border-color: var(--line);
-  background: var(--paper-hi);
+  border: var(--ol);
+  background: #fff;
   cursor: grab;
-  box-shadow: 0 1px 3px rgba(58, 40, 24, 0.15);
+  box-shadow: 2px 3px 0 var(--drop);
 }
 
-.bg-slot.filled:hover {
-  border-color: #c0392b;
-  background: #f7e3d8;
-}
-
-.bg-slot.over {
-  border-color: var(--sage);
-  background: #e8f0e6;
-}
+.bg-slot.filled:hover { border-color: var(--red); background: #ffe6e1; }
+.bg-slot.over { border-color: var(--olive); border-style: solid; background: #f3f3c4; }
 
 .bg-hint {
   margin-top: 10px;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--ink-soft);
+  font: 500 17px/1.15 var(--hand);
+  color: var(--ink-2);
 }
 
-/* --- Transitions du panneau Paramètres ---
-   IMPORTANT : aucun transform au REPOS - un onglet caché décalé de quelques
-   pixels déborderait de la grille et ferait apparaître une barre de
-   défilement permanente. Les décalages ne vivent que via .from-*. */
-.settings-pane {
-  opacity: 0;
-  transition: opacity 0.16s ease, transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1);
-}
+.bg-slot.pop .bg-ico { animation: bgPop 0.24s cubic-bezier(0.3, 1.45, 0.5, 1); }
+@keyframes bgPop { 0% { transform: scale(0.45); opacity: 0.2; } 100% { transform: scale(1); opacity: 1; } }
 
-.settings-pane.from-right { transform: translateX(16px); }
-.settings-pane.from-left { transform: translateX(-16px); }
-
-.settings-pane.show {
-  opacity: 1;
-  transform: none;
-}
-
-/* Pop d'un véhicule qui arrive dans un emplacement de la brigade */
-.bg-slot.pop .bg-ico {
-  animation: bgPop 0.24s cubic-bezier(0.3, 1.45, 0.5, 1);
-}
-
-@keyframes bgPop {
-  0% { transform: scale(0.45); opacity: 0.2; }
-  100% { transform: scale(1); opacity: 1; }
-}
-
-/* Fenêtre Paramètres stable : titre + onglets en haut, « Reprendre » en bas.
-   Les onglets sont EMPILÉS dans une même cellule de grille : le panneau
-   mesure toujours le plus grand, aucun saut en naviguant. */
-#settingsPanel .settings-title,
-#settingsPanel .settings-tabs {
-  flex: 0 0 auto;
-}
-
-.settings-panes {
-  display: grid; /* onglets empilés : la grille mesure le plus grand */
-}
-
-.settings-pane {
-  grid-area: 1 / 1;
-  visibility: hidden;
-}
-
-.settings-pane.show {
-  visibility: visible;
-}
-
-#settingsClose {
-  flex: 0 0 auto;
-  margin-top: 12px;
-}
-
-/* ===== Mini-carte GPS : canvas rond dans l'emplacement du compas ===== */
-.gps-map {
-  width: 116px;
-  height: 116px;
-  border-radius: 50%;
-  filter: drop-shadow(0 3px 9px rgba(58, 40, 24, 0.5));
-}
-
-/* ===== Bouton « masquer la fumée » (vue tactique, voir main.js) ===== */
-#smokeToggle {
+/* =============================================================================
+   SALON MULTIJOUEUR : fiche épinglée sous le jeton
+   ========================================================================== */
+#mpPanel {
   position: fixed;
-  top: 62px;
-  right: 16px;
-  display: none;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 11px;
-  background: var(--paper);
-  border: 1.5px solid var(--line);
-  border-radius: 10px;
+  top: 76px;
+  right: 18px;
+  width: 240px;
+  padding: 16px 16px 12px;
   color: var(--ink);
-  font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: var(--shadow);
-  cursor: pointer;
-  z-index: 20;
+  background: var(--paper);
+  border: var(--ol);
+  border-radius: 4px;
+  box-shadow: 6px 7px 0 var(--drop);
+  transform: rotate(1deg);
+  z-index: 25;
+  display: none;
 }
 
-#smokeToggle kbd {
-  min-width: 20px;
-  text-align: center;
-  font-weight: 700;
-  color: #f3e7cd;
-  background: #5d4530;
-  border: 1px solid #3a2817;
-  border-radius: 5px;
-  padding: 1px 5px;
-  font-size: 11px;
-}
-
-/* Fumée masquée : le bouton passe en "off" (barré/atténué) */
-#smokeToggle.off {
-  opacity: 0.62;
-  border-color: var(--accent);
-}
-#smokeToggle.off span {
-  text-decoration: line-through;
-}
-
-/* ===== Petite boussole de vent, à droite de la carte GPS (voir gps.js) ===== */
-#windRose {
-  position: fixed;
-  top: 20px;
-  left: 138px;
-  width: 54px;
-  height: 54px;
+#mpPanel::before {
+  content: "";
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
   border-radius: 50%;
-  filter: drop-shadow(0 2px 6px rgba(58, 40, 24, 0.5));
-  pointer-events: none;
-  user-select: none;
+  background: var(--red);
+  border: var(--ol);
 }
 
-/* Décompte secours de l'ambulance dans l'en-tête du talkie : alerte si plein */
-.rs-unit.full { color: #ff8f98; }
+#mpPanel.show { display: block; }
+#mpPanel .settings-title { font-size: 28px; margin: 0 0 10px; padding-top: 14px; }
+#mpPanel .settings-title::before { content: "SDIS 33 · LIAISON RADIO"; }
+
+.mp-row { display: flex; gap: 8px; margin-bottom: 8px; }
+
+#mpNick, #mpCode {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  font: 700 22px var(--hand);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--blue);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid var(--ink);
+  outline: none;
+}
+
+#mpNick::placeholder, #mpCode::placeholder { color: var(--ink-3); }
+#mpNick:focus, #mpCode:focus { border-bottom-color: var(--red); }
+
+.mp-act {
+  padding: 4px 10px;
+  font: 800 14px var(--label);
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: var(--yellow);
+  border: var(--ol);
+  border-radius: 7px;
+  box-shadow: 3px 3px 0 var(--drop);
+  cursor: pointer;
+  transition: transform 0.08s, box-shadow 0.08s;
+}
+
+.mp-act:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--drop); }
+.mp-act:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--drop); }
+.mp-wide { width: 100%; margin-bottom: 8px; }
+#mpLeave { background: var(--paper-2); }
+
+#mpStatus {
+  margin: 4px 0 8px;
+  font: 600 19px/1.1 var(--hand);
+  color: var(--ink-2);
+}
+
+/* --- Compteur de performances (F3) : outil de debug, sobre --- */
+#perf {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 40;
+  padding: 8px 11px;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-line;
+  color: var(--ink);
+  background: var(--paper);
+  border: var(--ol);
+  border-radius: 6px;
+  box-shadow: 4px 5px 0 var(--drop);
+  pointer-events: none;
+}
+
+/* Compteurs Canadair / feu (coin haut-gauche) : notes à la main sur la scène */
+#canadair, #fire {
+  margin: 2px 0 0 6px;
+  color: #fff;
+  text-shadow:
+    1.5px 0 0 var(--ink), -1.5px 0 0 var(--ink), 0 1.5px 0 var(--ink), 0 -1.5px 0 var(--ink),
+    1px 1px 0 var(--ink), -1px -1px 0 var(--ink), 1px -1px 0 var(--ink), -1px 1px 0 var(--ink),
+    2px 3px 0 var(--drop);
+}

@@ -8,6 +8,10 @@
 
 import { roadCenterX, villagesNear, accessZ } from './terrain.js';
 
+// Palette des interfaces (voir style.css) : carte papier, encre violet-noir
+const INK = '#2a1f3d', MAP = '#f3e3b8', PAPER = '#fff6e3', RED = '#e5372a';
+const LABEL_FONT = '"Barlow Condensed", "Arial Narrow", sans-serif';
+
 const SIZE = 116;
 const RADIUS = SIZE / 2 - 3;
 const RANGE = 210;         // rayon couvert par la carte (m)
@@ -56,11 +60,12 @@ export class Gps {
     ctx.beginPath();
     ctx.arc(C, C, RADIUS, 0, Math.PI * 2);
     ctx.clip();
-    ctx.fillStyle = '#2a2114';
+    ctx.fillStyle = MAP;
     ctx.fillRect(0, 0, SIZE, SIZE);
 
-    const stroke = (pts, color, width) => {
+    const stroke = (pts, color, width, edge = 0) => {
       if (pts.length < 2) return;
+      if (edge > 0) stroke(pts, INK, width + edge);
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
       ctx.lineJoin = 'round';
@@ -74,7 +79,7 @@ export class Gps {
     // Piste principale
     const main = [];
     for (let z = pz - RANGE - 20; z <= pz + RANGE + 20; z += 12) main.push({ x: roadCenterX(z), z });
-    stroke(main, '#6f5a3c', 4.5);
+    stroke(main, '#f0a254', 4, 2.5);
     // Bourgs : route d'accès + rues
     for (const v of villagesNear(px, pz, RANGE + 220)) {
       const acc = [];
@@ -82,18 +87,18 @@ export class Gps {
         const x = v.jx + (v.ax - v.jx) * (i / 8);
         acc.push({ x, z: accessZ(v, x) });
       }
-      stroke(acc, '#6f5a3c', 3);
+      stroke(acc, '#f0a254', 2.6, 2.2);
       for (const st of v.streets) {
         const pts = [];
         for (let i = 0; i < st.pts.length; i += 3) pts.push(st.pts[i]);
-        stroke(pts, '#5f4d33', 2);
+        stroke(pts, '#b79a6a', 2);
       }
     }
 
     // Feu : chaque foyer un point orange (échantillonné si gros)
     let anyOnMap = false;
     if (fire.info.burning > 0) {
-      ctx.fillStyle = '#ff6a2a';
+      ctx.fillStyle = RED;
       let i = 0;
       for (const c of fire.active) {
         if ((i++ & 1) && fire.active.size > 40) continue;
@@ -109,7 +114,7 @@ export class Gps {
 
     // Camions de l'unité (convoi C) : petits points crème
     if (convoy && convoy.active) {
-      ctx.fillStyle = '#f3e7cd';
+      ctx.fillStyle = INK;
       convoy.forEach((t) => {
         if (!t.mesh.visible) return;
         const x = sx(t.pos.x, t.pos.z);
@@ -133,7 +138,7 @@ export class Gps {
       if (off) { const k = (RADIUS - 9) / (d || 1); x = C + dx * k; y = C + dy * k; }
       if (rescue.aboardAll > 0) {
         ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = 'rgba(226,120,110,0.75)';
+        ctx.strokeStyle = 'rgba(229,55,42,0.8)';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(C, C);
@@ -141,11 +146,14 @@ export class Gps {
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      ctx.fillStyle = '#f3e7cd';
+      ctx.fillStyle = PAPER;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(x, y, off ? 5 : 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#c8352b';
+      ctx.stroke();
+      ctx.fillStyle = RED;
       const a = off ? 1.5 : 1.9, b = off ? 4.2 : 5;
       ctx.fillRect(x - a, y - b, a * 2, b * 2);
       ctx.fillRect(x - b, y - a, b * 2, a * 2);
@@ -157,9 +165,10 @@ export class Gps {
     ctx.save();
     ctx.translate(C, C);
     ctx.rotate(yaw - car.heading);
-    ctx.fillStyle = '#2b62c6';
-    ctx.strokeStyle = '#f3e7cd';
-    ctx.lineWidth = 1.4;
+    ctx.fillStyle = RED;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
     ctx.beginPath();
     ctx.moveTo(0, -7);
     ctx.lineTo(5.5, 6);
@@ -172,8 +181,8 @@ export class Gps {
     ctx.restore();
 
     // Anneau + repère de feu hors carte (secteur orange pulsé au relèvement)
-    ctx.strokeStyle = '#6b4f37';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(C, C, RADIUS + 1, 0, Math.PI * 2);
     ctx.stroke();
@@ -182,7 +191,7 @@ export class Gps {
       const f = fire.info.dx * sy + fire.info.dz * cy;
       const a = Math.atan2(-f, r);
       const puls = 0.5 + 0.5 * Math.sin(this._pulse * 6);
-      ctx.strokeStyle = `rgba(255, 106, 42, ${0.55 + puls * 0.45})`;
+      ctx.strokeStyle = `rgba(229, 55, 42, ${0.55 + puls * 0.45})`;
       ctx.lineWidth = 5;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -192,8 +201,8 @@ export class Gps {
     // Nord (monde : +z). Direction écran = (sinY, -cosY)
     const nx = C + sy * (RADIUS - 9);
     const ny = C - cy * (RADIUS - 9);
-    ctx.fillStyle = '#d8c8a8';
-    ctx.font = 'bold 10px "Segoe UI", sans-serif';
+    ctx.fillStyle = INK;
+    ctx.font = `800 12px ${LABEL_FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('N', nx, ny);
@@ -209,16 +218,13 @@ export class Gps {
     const R = WSIZE / 2 - 3;
     ctx.clearRect(0, 0, WSIZE, WSIZE);
     // Fond + anneau
-    ctx.fillStyle = '#2a2114';
+    ctx.fillStyle = PAPER;
     ctx.beginPath();
-    ctx.arc(C, C, R, 0, Math.PI * 2);
+    ctx.arc(C, C, R + 3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#6b4f37';
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
     // Nord
-    ctx.fillStyle = '#a99274';
-    ctx.font = 'bold 8px "Segoe UI", sans-serif';
+    ctx.fillStyle = INK;
+    ctx.font = `800 10px ${LABEL_FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('N', C + sy * (R - 6), C - cy * (R - 6));
@@ -230,8 +236,8 @@ export class Gps {
     const dl = Math.hypot(dx, dy) || 1;
     dx /= dl; dy /= dl;
     const len = 8 + Math.min(1, fire.windSpeed) * (R - 11);
-    ctx.strokeStyle = '#8fd0b8';
-    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = '#2f6bff';
+    ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(C - dx * 5, C - dy * 5);
@@ -239,7 +245,7 @@ export class Gps {
     ctx.stroke();
     const ax = C + dx * len;
     const ay = C + dy * len;
-    ctx.fillStyle = '#8fd0b8';
+    ctx.fillStyle = '#2f6bff';
     ctx.beginPath();
     ctx.moveTo(ax + dx * 5, ay + dy * 5);
     ctx.lineTo(ax - dy * 4 - dx * 2, ay + dx * 4 - dy * 2);

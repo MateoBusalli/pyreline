@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { getNoise3D, NOISE_ROT_GLSL } from './noise3d.js';
+import { sceneDepthU, SCENE_DEPTH_GLSL } from './volpass.js';
+import { LEAF_SEE, LEAF_SEE_DEPTH } from './terrain.js';
+import { FOG_RES } from './stylize.js';
 
 // ===== Fumée volumétrique : imposteurs sphériques raymarchés =====
 // Ce qui remplace les lobes polygonaux, et POURQUOI. Une bouffée en polygones a
@@ -24,6 +27,19 @@ import { getNoise3D, NOISE_ROT_GLSL } from './noise3d.js';
 // on ne passe plus par le pipeline PBR de three.js, qui ne sait rien de la
 // densité traversée et qui avait fini par cramer les volutes en blanc.
 export const smokeVolU = {
+  ...sceneDepthU,         // profondeur du décor : le rayon s'y arrête (volpass.js)
+  // CAMÉRA HAUTE. Elle plane à ~30 m au-dessus du sol, en plein dans la hauteur
+  // du panache : poussée par le vent, la colonne passait entre elle et le camion
+  // et bouchait tout l'écran. Deux allègements, qui ne touchent pas à la fumée
+  // vue de loin :
+  //   uCamFade : la suie s'efface dans les premiers mètres devant l'objectif
+  //              (x → y m) — on ne voit plus « l'intérieur » du panache ;
+  //   uSee*    : comme le feuillage (LEAF_SEE, terrain.js), elle s'éclaircit à
+  //              l'écran autour du véhicule, pour ce qui est DEVANT lui.
+  uCamFade: { value: new THREE.Vector2(0, 0.01) },
+  uSeeCar: { value: LEAF_SEE },
+  uSeeRes: { value: FOG_RES },
+  uSeeCarDepth: LEAF_SEE_DEPTH,
   uNoise3: { value: null },
   uTime: { value: 0 },
   uSunDir: { value: new THREE.Vector3(0.6, 0.7, 0.3) },   // vers le soleil
@@ -145,6 +161,11 @@ uniform float uShadow;
 uniform int uSteps;
 uniform float uWScale;
 uniform vec3 uWDrift;
+uniform vec2 uCamFade;
+uniform vec4 uSeeCar;
+uniform vec2 uSeeRes;
+uniform float uSeeCarDepth;
+${SCENE_DEPTH_GLSL}
 
 in vec3 vCenter;
 in vec3 vWorld;
@@ -211,7 +232,7 @@ void main() {
   if (h < 0.0) discard;
   h = sqrt(h);
   float t0 = max(-b - h, 0.0);
-  float t1 = -b + h;
+  float t1 = min(-b + h, pyrSceneT(rd)); // arrêt sur le décor (volpass.js)
   if (t1 <= t0) discard;
 
   float steps = float(uSteps);
@@ -233,6 +254,13 @@ void main() {
   // ressortir.
   float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
   float t = t0 + dt * jit;
+  // Trouée autour du véhicule à l'écran (calculée une fois par pixel)
+  float seeK = 1.0;
+  if (uSeeCar.z > 0.0 && uSeeRes.y > 0.5) {
+    vec2 sd = gl_FragCoord.xy / uSeeRes - uSeeCar.xy;
+    sd.x *= uSeeRes.x / uSeeRes.y;
+    seeK = mix(0.08, 1.0, smoothstep(uSeeCar.z, uSeeCar.w * 1.6, length(sd)));
+  }
   for (int i = 0; i < ${MAX_STEPS}; i++) {
     if (float(i) >= steps) break;
     vec3 p = ro + rd * t;
@@ -254,6 +282,8 @@ void main() {
       float fd2 = dot(p - uFirePos, p - uFirePos);
       col += uFireCol * (uFireI / (1.0 + fd2 * 0.004)) * (0.28 + 0.72 * (1.0 - light));
       float a = clamp(d * dt * uAbsorb, 0.0, 1.0);
+      a *= smoothstep(uCamFade.x, uCamFade.y, t);
+      if (t < uSeeCarDepth) a *= seeK;
       acc.rgb += (1.0 - acc.a) * col * a;
       acc.a += (1.0 - acc.a) * a;
       if (acc.a > 0.985) break;   // le fond est masqué : inutile de continuer

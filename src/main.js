@@ -1,3 +1,5 @@
+// EN PREMIER : réécrit les chunks d'éclairage/brouillard avant toute compilation
+import { FOG_B, FOG_RES, FOG_GRADIENT_GLSL, setFogB, setFogRes } from './stylize.js';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -5,7 +7,7 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX, setEdgeFade, setGrassPushers, setGrassWind, GRASS_PUSHERS } from './terrain.js';
+import { LEAF_SEE, LEAF_SEE_DEPTH, ChunkManager, heightAt, updateGrass, setVegVisible, biomeAt, roadCenterX, setEdgeFade, setGrassPushers, setGrassWind, GRASS_PUSHERS } from './terrain.js';
 import { Car, setNightLights, updateBeaconClock } from './car.js';
 import { Convoy } from './convoy.js';
 import { WaterSystem, jetElevation } from './water.js';
@@ -17,9 +19,8 @@ import { flameVolU } from './flamevol.js';
 import { smokeVolU } from './smokevol.js';
 import { Brigade } from './brigade.js';
 import { Hud } from './hud.js';
-import { settings, SettingsUI, persist, VEHICLE_IDS } from './settings.js';
-import { VehicleWheel, sectorsForVehicles } from './wheelmenu.js';
-import { SectorMarker } from './sectormark.js';
+import { settings, SettingsUI, persist } from './settings.js';
+import { VehicleWheel } from './wheelmenu.js';
 import { Gps } from './gps.js';
 import { TroopSquad } from './troops.js';
 import { RescueSystem } from './rescue.js';
@@ -28,16 +29,39 @@ import { LightningSystem, PaintZone } from './rts.js';
 import { AudioSystem } from './audio.js';
 import { Multiplayer } from './net.js';
 import { PerfHud } from './perf.js';
+import { VolumePass, toVolumeLayer } from './volpass.js';
 
 // --- Rendu ---
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+// powerPreference : demande le GPU dédié sur les portables à double GPU. Chrome,
+// Edge et Brave l'IGNORENT sous Windows (c'est Windows qui attribue le GPU par
+// application) mais Firefox et macOS en tiennent compte - aucun coût.
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.3;
+// Aucun tone mapping : les couleurs peintes doivent sortir telles quelles (ACES
+// les désaturait et virait les jaunes à l'orange)
+renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
+
+// GPU RÉELLEMENT UTILISÉ. Une page web ne peut pas choisir la carte graphique :
+// sur un portable à double GPU, Windows met les navigateurs sur la puce
+// intégrée tant qu'on ne les a pas réglés en « Hautes performances ». On le
+// détecte pour prévenir le joueur (talkie + ⚙ Graphismes) au lieu de le
+// laisser croire que le jeu rame tout seul.
+const GPU_NAME = (() => {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  } catch { return ''; }
+})();
+// Puces intégrées courantes (les Apple M ne sont pas visées : pas de GPU
+// dédié à leur préférer) et rendus logiciels, pires encore
+const GPU_SOFTWARE = /SwiftShader|llvmpipe|Basic Render|Software/i.test(GPU_NAME);
+const GPU_INTEGRATED = GPU_SOFTWARE ||
+  /Intel|Radeon\(TM\) Graphics|Radeon Graphics|Vega \d+ Graphics|Mali|Adreno/i.test(GPU_NAME);
 
 const scene = new THREE.Scene();
 const horizonColor = new THREE.Color('#eaf1ea');
@@ -50,8 +74,12 @@ const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerH
 // Taille de rendu = fenêtre × échelle interne (réglage Qualité). Le canvas
 // reste étiré sur toute la fenêtre en CSS : à 75 % on rend ~45 % de pixels en
 // moins (AO/bloom compris) pour une perte visuelle minime en low-poly.
+// RÉSOLUTION AUTOMATIQUE : échelle plafonnée par le réglage, que la boucle
+// baisse quand on passe sous ~40 FPS et remonte quand ça repasse au-dessus
+// de ~50 (voir updateAutoRes).
+let dynScale = 100;
 function applyRenderSize() {
-  const s = settings.renderScale / 100;
+  const s = Math.min(settings.renderScale, settings.autoRes ? dynScale : 100) / 100;
   const w = Math.max(320, Math.round(window.innerWidth * s));
   const h = Math.max(180, Math.round(window.innerHeight * s));
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -60,6 +88,8 @@ function applyRenderSize() {
   renderer.domElement.style.width = '100%';
   renderer.domElement.style.height = '100%';
   composer.setSize(w, h);
+  const db = renderer.getDrawingBufferSize(new THREE.Vector2());
+  setFogRes(db.x, db.y); // le dégradé du fond se calcule en pixels de rendu
   gradePass.uniforms.texel.value.set(1 / w, 1 / h);
   if (typeof dofPass !== 'undefined') {
     dofPass.uniforms.texel.value.set(1 / w, 1 / h);
@@ -76,24 +106,24 @@ const sky = new THREE.Mesh(
   new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
+    // Le fond EST le brouillard (même dégradé écran, voir stylize.js) : le
+    // décor s'y fond sans horizon. top/bottom restent pour l'immersion feu.
     uniforms: {
       top: { value: new THREE.Color('#8fc6ef') },
       bottom: { value: horizonColor },
+      fogColor: { value: horizonColor },
+      fogColorB: { value: FOG_B },
+      fogRes: { value: FOG_RES },
     },
     vertexShader: /* glsl */ `
-      varying float vY;
       void main() {
-        vY = normalize(position).y;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec3 top;
-      uniform vec3 bottom;
-      varying float vY;
+      ${FOG_GRADIENT_GLSL}
       void main() {
-        float t = pow(max(vY, 0.0), 0.55);
-        gl_FragColor = vec4(mix(bottom, top, t), 1.0);
+        gl_FragColor = vec4(pyrFogColor(), 1.0);
       }
     `,
   })
@@ -288,12 +318,19 @@ function updateClouds(cx, cz) {
 // Cible multi-échantillonnée (MSAA 4×) + HDR demi-flottant : bords nets et
 // dégradés de bloom sans banding.
 const rtSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+// La texture de profondeur sert aux volumes de feu (voir volpass.js) : ils
+// arrêtent leurs rayons sur le décor.
 const composerTarget = new THREE.WebGLRenderTarget(rtSize.x, rtSize.y, {
   samples: 4,
   type: THREE.HalfFloatType,
+  depthTexture: new THREE.DepthTexture(rtSize.x, rtSize.y),
 });
 const composer = new EffectComposer(renderer, composerTarget);
 composer.addPass(new RenderPass(scene, camera));
+// Feu, fumée, eau et repères « à travers le feu » : dessinés APRÈS le décor,
+// rayons bornés par sa profondeur
+composer.addPass(new VolumePass(scene, camera,
+  () => (fire.flameMesh.visible && fire.flameMesh.count > 0) || (fire.smokeMesh.visible && fire.smokeMesh.count > 0)));
 
 // Occlusion ambiante : contact d'ombre au pied des arbres, dans l'herbe et les
 // ornières → ancre les objets au sol, donne du volume (touche Tiny Glade).
@@ -334,16 +371,27 @@ gtao.render = (r, write, read, dt, mask) => {
   stash(fire.smokeMesh);
   stash(fire.emberMesh);
   for (const pair of terrain.grass.values()) for (const m of pair) stash(m);
+  // Les feuillages aussi : la passe ignore leur découpe et leur billboard, elle
+  // n'y verrait que des carrés en vrac (l'AO n'est plus active par défaut).
+  scene.traverse((o) => { if (o.isInstancedMesh && o.geometry.userData.leafDepth) stash(o); });
   gtaoRender(r, write, read, dt, mask);
   for (const m of gtaoHidden) m.visible = true;
 };
+// DEMI-RÉSOLUTION. Mesuré sur iGPU (1600×900) : l'AO pesait 13,5 ms sur 40 -
+// la passe la plus chère de loin. L'occlusion est un terme basse fréquence,
+// déjà lissée par le débruitage de Poisson : rendue sur 4× moins de pixels puis
+// étirée en filtrage linéaire, elle ne se distingue pas. Le composer appelle
+// setSize avec la taille pleine : on la divise ici, une fois pour toutes.
+const gtaoSetSize = gtao.setSize.bind(gtao);
+gtao.setSize = (w, h) => gtaoSetSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
+gtao.setSize(rtSize.x, rtSize.y);
 composer.addPass(gtao);
 
 const bloom = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
   0.35, // intensité
   0.7,  // rayon
-  0.82  // seuil : seuls les hautes lumières (ciel, phares) rayonnent
+  1.0   // seuil : seul ce qui dépasse le blanc (flammes, gyros, phares) rayonne
 );
 composer.addPass(bloom);
 
@@ -351,14 +399,15 @@ const gradeShader = {
   uniforms: {
     tDiffuse: { value: null },
     texel: { value: new THREE.Vector2(1 / window.innerWidth, 1 / window.innerHeight) },
-    saturation: { value: 1.1 },
-    contrast: { value: 1.1 },
-    sharpen: { value: 0.3 },
-    vignette: { value: 0.2 },
+    saturation: { value: 1.0 },
+    contrast: { value: 1.0 },
+    sharpen: { value: 0.0 },  // look peint : ni accentuation,
+    vignette: { value: 0.0 }, // ni vignette, ni grain (folio)
+    grain: { value: 0.0 },
     ca: { value: 1.0 },      // aberration chromatique (0 = coupée, réglage)
     time: { value: 0 },
-    warm: { value: new THREE.Color('#fff6ea') },
-    cool: { value: new THREE.Color('#eef3ff') },
+    warm: { value: new THREE.Color('#ffffff') },
+    cool: { value: new THREE.Color('#ffffff') },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -370,7 +419,7 @@ const gradeShader = {
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 texel;
-    uniform float saturation, contrast, sharpen, vignette, ca, time;
+    uniform float saturation, contrast, sharpen, vignette, ca, time, grain;
     uniform vec3 warm, cool;
     varying vec2 vUv;
     void main() {
@@ -398,7 +447,7 @@ const gradeShader = {
       // Grain de pellicule discret : casse le banding des dégradés (ciel,
       // brume, champs) et donne le côté « imprimé » - anti-rendu-de-synthèse
       float fg = fract(sin(dot(vUv * 917.31 + fract(time * 0.37) * 41.7, vec2(12.9898, 78.233))) * 43758.5453);
-      c += (fg - 0.5) * 0.018;
+      c += (fg - 0.5) * grain;
       gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
     }
   `,
@@ -406,47 +455,38 @@ const gradeShader = {
 const gradePass = new ShaderPass(gradeShader);
 composer.addPass(gradePass);
 
-// --- Profondeur de champ (option) : flou croissant avec la distance, focus sur
-// la zone de jeu (~24 m). Donne l'effet « maquette / diorama » qui sublime le
-// low-poly. UNE passe plein écran qui RÉUTILISE la profondeur déjà calculée par
-// le GTAO (aucune passe de géométrie en plus) - disque de 16 taps (spirale de
-// Vogel). Désactivée en vue tactique (le flou gênerait la lecture).
+// --- Flou de maquette (option) : « cheap DOF » du folio de Bruno Simon. Le
+// flou ne dépend PAS de la profondeur mais de la hauteur à l'écran : net sur la
+// bande centrale, flou montant vers le haut et le bas du cadre. Avec une caméra
+// plongeante c'est exactement un tilt-shift, pour une seule passe plein écran
+// sans tampon de profondeur (le GTAO n'a plus à tourner pour elle). 12 taps en
+// spirale de Vogel, sautés là où l'image est nette. Coupé en vue tactique.
 const dofShader = {
   uniforms: {
     tDiffuse: { value: null },
-    tDepth: { value: null },
     texel: { value: new THREE.Vector2(1 / rtSize.x, 1 / rtSize.y) },
-    camNear: { value: camera.near },
-    camFar: { value: camera.far },
-    focus: { value: 22.0 },       // distance nette (m)
-    focusRange: { value: 16.0 },  // demi-profondeur nette
+    start: { value: 0.2 },        // demi-hauteur nette (0..0,5 de l'écran)
+    end: { value: 0.5 },          // flou maximal atteint au bord
     maxBlur: { value: 5.5 },      // rayon max du flou (px) - réétalonné selon la résolution (applyRenderSize)
-    farBlur: { value: 75.0 },     // distance sur laquelle le flou monte au loin
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
     void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
   `,
   fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse, tDepth; uniform vec2 texel;
-    uniform float camNear, camFar, focus, focusRange, maxBlur, farBlur; varying vec2 vUv;
-    float lin(float z){ float ndc = z*2.0-1.0; return (2.0*camNear*camFar)/(camFar+camNear-ndc*(camFar-camNear)); }
+    uniform sampler2D tDiffuse; uniform vec2 texel;
+    uniform float start, end, maxBlur; varying vec2 vUv;
     void main(){
       vec3 c = texture2D(tDiffuse, vUv).rgb;
-      float d = lin(texture2D(tDepth, vUv).x);
-      // net dans [focus±range], flou qui monte au loin (borné), léger flou proche
-      float coc = smoothstep(focus + focusRange, focus + focusRange + farBlur, d)
-                + smoothstep(focus - focusRange, 0.0, d) * 0.22;
-      float r = clamp(coc, 0.0, 1.0) * maxBlur;
+      float r = smoothstep(start, end, abs(vUv.y - 0.5)) * maxBlur;
       if (r > 0.3) {
-        vec3 sum = c; float w = 1.0;
-        for (int i = 0; i < 16; i++) {
-          float a = float(i) * 2.3999632;               // spirale de Vogel (angle d'or)
-          float rr = sqrt((float(i) + 0.5) / 16.0) * r;
-          vec2 off = vec2(cos(a), sin(a)) * rr * texel;
-          sum += texture2D(tDiffuse, vUv + off).rgb; w += 1.0;
+        vec3 sum = c;
+        for (int i = 0; i < 12; i++) {
+          float a = float(i) * 2.3999632;
+          float rr = sqrt((float(i) + 0.5) / 12.0) * r;
+          sum += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * rr * texel).rgb;
         }
-        c = sum / w;
+        c = sum / 13.0;
       }
       gl_FragColor = vec4(c, 1.0);
     }
@@ -454,27 +494,7 @@ const dofShader = {
 };
 const dofPass = new ShaderPass(dofShader);
 dofPass.enabled = false; // piloté par le réglage + la vue (voir updateGtaoMode / boucle)
-composer.insertPass(dofPass, 3); // après le bloom, avant l'étalonnage
-
-// ŒUF DE PÂQUES : le van banalisé n'existe QUE s'il est déverrouillé. On
-// reconstruit la roue sur la liste réellement disponible, et on rapatrie tout le
-// monde sur un engin légitime s'il vient d'être reverrouillé — sinon le joueur
-// resterait au volant d'un véhicule absent de la roue, sans moyen d'en sortir.
-function applyVanUnlocked() {
-  const ids = VEHICLE_IDS();
-  vehicleWheel.setSectors(sectorsForVehicles(ids));
-  if (!ids.includes(car.model)) {
-    if (troops.deployed) troops.instantBoard();
-    car.setModel('ccf');
-    settings.vehicle = 'ccf';
-  }
-  const comp = convoy.models.map((m) => (ids.includes(m) ? m : 'ccf'));
-  if (comp.some((m, i) => m !== convoy.models[i])) {
-    convoy.setComposition(comp);
-    settings.convoyComp = comp.slice();
-  }
-  persist();
-}
+composer.insertPass(dofPass, composer.passes.indexOf(bloom) + 1); // après le bloom, avant l'étalonnage
 
 // QUALITÉ DES VOLUMES. Le feu et la fumée sont raymarchés : leur coût vaut le
 // nombre de pas MULTIPLIÉ par la surface qu'ils couvrent à l'écran, et un grand
@@ -488,14 +508,9 @@ function applyFireQuality() {
 }
 applyFireQuality();
 
-// La profondeur de champ a besoin de la profondeur du GTAO. Le GTAO doit donc
-// tourner dès que l'AO OU la DOF est active ; si l'AO est coupée mais la DOF
-// active, on le met en passthrough (OUTPUT.Diffuse) : il calcule le gbuffer sans
-// assombrir l'image. Aucun toggle ne recompile de shader.
+// L'AO est une option à part entière : plus rien d'autre ne dépend du GTAO.
 function updateGtaoMode() {
-  gtao.enabled = settings.ao || settings.dof;
-  gtao.output = settings.ao ? GTAOPass.OUTPUT.Default : GTAOPass.OUTPUT.Diffuse;
-  dofPass.uniforms.tDepth.value = gtao.depthTexture;
+  gtao.enabled = settings.ao;
   // l'activation réelle (avec exclusion de la vue tactique) est faite en boucle
 }
 
@@ -531,9 +546,12 @@ const heli = new Helicopter(scene);     // hélico bombardier d'eau (outil 3)
 const lightning = new LightningSystem(scene); // foudre de l'outil 4
 const paint = new PaintZone(scene);     // zone peinte de l'outil 3
 const dropMarker = new DropMarker(scene);
-// Désignation d'objectif de l'équipe tactique : un marqueur à elle, qui ne
-// dit pas la même chose que le couloir de largage (voir sectormark.js).
-const sectorMarker = new SectorMarker(scene);
+// Calque des volumes (volpass.js) : tout ce qui se trie AVEC le feu - les
+// flammes, la fumée, les braises, l'eau qui doit rester visible devant elles -
+// et les repères faits pour se lire à travers.
+for (const o of [fire.flameMesh, fire.smokeMesh, fire.emberMesh, water.drops, water.chunks, paint.mesh, dropMarker.mesh]) {
+  toVolumeLayer(o);
+}
 const tracks = new TrackSystem(scene);
 const dust = new DustSystem(scene);
 // Sound design procédural : tout est synthétisé (aucun fichier audio). Le
@@ -544,25 +562,11 @@ audio.attachWater(water);
 // Équipe au sol du VTP : débarque/rembarque au clic droit (voir troops.js)
 const troops = new TroopSquad(scene);
 troops.onPoof = (x, z) => dust.burst(x, z, 0.6, 7, 0.45); // petit pouf à leur échelle
-// Détonations de l'équipe tactique : le hook porte la position MONDE du canon,
-// donc le son est spatialisé sur l'agent qui tire, pas sur le van.
-troops.onShot = (x, y, z) => audio.gunshot({ x, y, z });
 // Équipes au sol des ESCORTES : une par renfort, utilisée quand ce renfort est
 // un VTP. Le clic droit du joueur débarque/rembarque toute l'unité d'un coup
 // (voir escortTroopsToggle), et chaque équipe creuse sa propre tranchée.
 const escortTroops = [new TroopSquad(scene), new TroopSquad(scene)];
-for (const sq of escortTroops) { sq.onPoof = troops.onPoof; sq.onShot = troops.onShot; }
-// COUVERTS pour l'équipe tactique : le décor solide du coin (maisons, troncs,
-// rochers — terrain.forEachColliderNear les tient déjà pour les collisions) plus
-// les véhicules de l'unité, qui sont les meilleurs abris du terrain et les seuls
-// que le joueur peut placer lui-même.
-const coverNear = (x, z, cb) => {
-  terrain.forEachColliderNear(x, z, cb);
-  cb({ x: car.pos.x, z: car.pos.z, r: 1.7 });
-  if (convoy.active) for (const t of convoy.trucks) cb({ x: t.pos.x, z: t.pos.z, r: 1.7 });
-};
-troops.coverProvider = coverNear;
-for (const sq of escortTroops) sq.coverProvider = coverNear;
+for (const sq of escortTroops) sq.onPoof = troops.onPoof;
 
 // Débarque / rembarque les équipes des escortes d'un MODÈLE donné, calées sur
 // l'état voulu. `squadOf(i)` renvoie l'escouade du renfort i.
@@ -575,14 +579,8 @@ function escortSquadsToggle(model, squadOf, out) {
     else if (!out && sq.deployed) sq.recall(t);
   });
 }
+// Toute l'unité descend avec le chef : trois VTP creusent la même coupure
 const escortTroopsToggle = (out) => escortSquadsToggle('vtp', (i) => escortTroops[i], out);
-const escortVansToggle = (out) => escortSquadsToggle('van', (i) => escortTroops[i], out);
-// Toute l'unité descend avec le chef, quel que soit le fourgon : trois VTP
-// creusent la même coupure, trois vans forment la même colonne d'assaut.
-const escortUnitToggle = (model, out) => {
-  if (model === 'vtp') escortTroopsToggle(out);
-  else if (model === 'van') escortVansToggle(out);
-};
 
 // --- ORDRES D'UNITÉ ---------------------------------------------------------
 // Les trois équipes (celle du joueur + celles des deux renforts du même modèle)
@@ -863,18 +861,6 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   // F3 : compteur de performances (et on bloque la recherche du navigateur)
-  // M : ordre de tir de l'équipe tactique. Toutes les touches de la main
-  // gauche sont déjà prises (ZQSD + A E R T F G V B C X W) ; M est libre et
-  // reste accessible sans lâcher la souris.
-  if (e.code === 'KeyM') {
-    const st = troops.toggleFire();
-    // Les renforts ouvrent le feu avec le chef, pas chacun dans son coin
-    for (const s of unitSquads()) if (s !== troops) s.firing = (st === true);
-    if (st !== null) {
-      audio.radio();
-      hud.radioMessage(st ? 'Ouvrez le feu !' : 'Cessez le feu');
-    }
-  }
   if (e.code === 'F3') {
     e.preventDefault();
     if (!e.repeat) perf.toggle();
@@ -970,9 +956,9 @@ window.addEventListener('keydown', (e) => {
           hud.radioMessage('Lance en main, tuyau déroulé - clic gauche pour arroser');
           break;
         case 'squad':
-          if (car.model === 'vtp' || car.model === 'van') {
+          if (car.model === 'vtp') {
             const st = troops.toggle(car);
-            escortUnitToggle(car.model, st === 'out');
+            escortTroopsToggle(st === 'out');
             audio.radio();
             hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
           } else {
@@ -1076,6 +1062,20 @@ const CAM_MAX_DIST = 26;
 let camDist = 10;
 let camYaw = car.heading;   // direction regardée, en coordonnées monde
 let camPitch = 0.42;        // élévation au-dessus de l'horizon (rad)
+// CAMÉRA HAUTE (réglage « iso », par défaut) : celle du folio de Bruno Simon.
+// Longue focale (25°), plongée fixe de ~34°, et surtout AUCUN recentrage
+// derrière le véhicule - le monde garde son orientation, c'est le camion qui
+// tourne dans le cadre. Le clic glissé la fait toujours pivoter, la molette
+// règle la distance. Le brouillard s'y cale (isoFog) : le haut du cadre se
+// fond dans le fond en dégradé, comme chez lui.
+const ISO_FOV = 25, CHASE_FOV = 52;
+const ISO_PITCH = 0.6;
+const ISO_MIN_DIST = 26, ISO_MAX_DIST = 110;
+let isoDist = 48;
+const isoCam = () => settings.camStyle === 'iso';
+// Brume relative à la distance caméra : commence vers le point visé, opaque
+// un peu au-delà du haut du cadre (mêmes proportions que le folio)
+function isoFog() { return [isoDist * 1.35, isoDist * 2.6]; }
 let dragging = false;
 let idleTime = 0;           // temps écoulé depuis la dernière action souris
 
@@ -1123,6 +1123,7 @@ const aimBeacon = (() => {
   for (const m of [halo, chevron, stem]) m.renderOrder = 999;
   grp.add(halo, chevron, stem);
   grp.visible = false;
+  toVolumeLayer(grp); // lisible à travers flammes et fumée (volpass.js)
   scene.add(grp);
   return { grp, mat, halo, chevron, stem };
 })();
@@ -1291,7 +1292,6 @@ function rtsOrderSmart(p) {
 // Annule l'action gauche en cours (tracé Canadair / peinture hélico)
 function cancelCmdAction() {
   if (drawingDrop) { drawingDrop = false; dropMarker.hide(); }
-  sectorMarker.hide();
   if (painting) { painting = false; paint.clear(); }
 }
 
@@ -1367,23 +1367,23 @@ function svgCursor(svg, x, y) {
 const ARROW_PATH = 'M8 5 L8 24 L13 19.6 L16.2 26.5 L20.4 24.5 L17.2 17.8 L24 17 Z';
 const CUR_ARROW = svgCursor(
   `<g stroke-linejoin='round' stroke-linecap='round'>` +
-  `<path d='${ARROW_PATH}' fill='rgba(60,42,28,0.3)' stroke='rgba(60,42,28,0.3)' stroke-width='2.2' transform='translate(1.6,2)'/>` +
-  `<path d='${ARROW_PATH}' fill='#fff3dd' stroke='#6b4f37' stroke-width='2.2'/></g>`,
+  `<path d='${ARROW_PATH}' fill='rgba(76,36,196,0.4)' stroke='rgba(76,36,196,0.4)' stroke-width='2.2' transform='translate(1.6,2)'/>` +
+  `<path d='${ARROW_PATH}' fill='#fff6e3' stroke='#2a1f3d' stroke-width='2.2'/></g>`,
   8, 5
 );
 // Réticule doux de la vue aérienne : anneau + point
 const CUR_AIM = svgCursor(
-  `<circle cx='16' cy='16' r='9' fill='none' stroke='rgba(60,42,28,0.3)' stroke-width='5' transform='translate(1,1.4)'/>` +
-  `<circle cx='16' cy='16' r='9' fill='none' stroke='#6b4f37' stroke-width='4.6'/>` +
-  `<circle cx='16' cy='16' r='9' fill='none' stroke='#fff3dd' stroke-width='2'/>` +
-  `<circle cx='16' cy='16' r='2.4' fill='#fff3dd' stroke='#6b4f37' stroke-width='1.6'/>`,
+  `<circle cx='16' cy='16' r='9' fill='none' stroke='rgba(76,36,196,0.4)' stroke-width='5' transform='translate(1,1.4)'/>` +
+  `<circle cx='16' cy='16' r='9' fill='none' stroke='#2a1f3d' stroke-width='4.6'/>` +
+  `<circle cx='16' cy='16' r='9' fill='none' stroke='#fff6e3' stroke-width='2'/>` +
+  `<circle cx='16' cy='16' r='2.4' fill='#fff6e3' stroke='#2a1f3d' stroke-width='1.6'/>`,
   16, 16
 );
 // Pan : petite patte (coussinet + trois doigts)
 const paw = (cx, cy, r) =>
-  `<circle cx='${cx}' cy='${cy}' r='${r}' fill='#fff3dd' stroke='#6b4f37' stroke-width='2'/>`;
+  `<circle cx='${cx}' cy='${cy}' r='${r}' fill='#fff6e3' stroke='#2a1f3d' stroke-width='2'/>`;
 const CUR_GRAB = svgCursor(
-  `<g transform='translate(1,1.4)' opacity='0.3'>${paw(16, 18.5, 7).replace(/#fff3dd|#6b4f37/g, 'rgb(60,42,28)')}</g>` +
+  `<g transform='translate(1,1.4)' opacity='0.3'>${paw(16, 18.5, 7).replace(/#fff6e3|#2a1f3d/g, 'rgb(76,36,196)')}</g>` +
   paw(10.2, 10.6, 2.7) + paw(16, 9, 2.7) + paw(21.8, 10.6, 2.7) + paw(16, 18.5, 7),
   16, 16
 );
@@ -1489,7 +1489,7 @@ canvas.addEventListener('mousedown', (e) => {
     // VTP : clic droit BREF = débarque/rappelle l'équipe ; clic droit GLISSÉ
     // (équipe déjà au sol) = trace la ligne de coupe-feu à creuser. On arme
     // ici, la distinction tap/glissé se fait au relâchement (voir mouseup).
-    if (car.model === 'vtp' || car.model === 'van') {
+    if (car.model === 'vtp') {
       vtpRightDown = true;
       vtpDragged = false;
       if (troops.deployed && raymarchCursor(trenchA)) trenchB.copy(trenchA);
@@ -1502,8 +1502,8 @@ canvas.addEventListener('mousedown', (e) => {
       audio.radio();
       hud.radioMessage(st === 'out' ? 'Équipe de secours, en action !' : 'On remballe, tout le monde à bord');
     } else if (car.cannon || car.model === 'pickup') {
-      // Visée de lance (ou torche du pick-up) : sans lance ni torche (SUV,
-      // banalisés), le clic droit ne fait rien
+      // Visée de lance (ou torche du pick-up) : sans lance ni torche, le clic
+      // droit ne fait rien
       aiming = true;
       idleTime = 0;
     }
@@ -1511,12 +1511,10 @@ canvas.addEventListener('mousedown', (e) => {
     // MAJ + clic gauche : ordre de déplacement à l'équipe au sol. Le modificateur
     // est indispensable — le clic gauche nu fait tourner la caméra, et toutes
     // les touches de la main gauche sont déjà prises par la conduite et la radio.
-    if (e.shiftKey && troops.deployed && (car.model === 'vtp' || car.model === 'van')
-        && raymarchCursor(orderPt)) {
+    if (e.shiftKey && troops.deployed && car.model === 'vtp' && raymarchCursor(orderPt)) {
       if (unitOrder((s, ctx) => s.moveTo(orderPt.x, orderPt.z, ctx))) {
         audio.radio();
-        hud.radioMessage(troops.outfit === 'tactique'
-          ? 'En progression sur ce point' : 'On se déplace là-bas');
+        hud.radioMessage('On se déplace là-bas');
       }
     } else if (aiming) firing = true;
     else { dragging = true; idleTime = 0; }
@@ -1545,7 +1543,7 @@ window.addEventListener('mouseup', (e) => {
         drawingDrop = false;
         const len = Math.hypot(dropB.x - dropA.x, dropB.z - dropA.z);
         if (len >= 18 && orderStrike(dropA, dropB, true)) dropOrdered = true;
-        else { dropMarker.hide(); sectorMarker.hide(); } // ligne trop courte : annulé
+        else dropMarker.hide(); // ligne trop courte : annulé
       }
       // Fin de peinture : l'hélico part arroser le tracé
       if (painting) {
@@ -1560,26 +1558,15 @@ window.addEventListener('mouseup', (e) => {
     if (vtpRightDown) {
       vtpRightDown = false;
       dropMarker.hide();
-      sectorMarker.hide();
       if (vtpDragged && troops.deployed) {
         const len = Math.hypot(trenchB.x - trenchA.x, trenchB.z - trenchA.z);
-        if (troops.outfit === 'tactique') {
-          // Van banalisé : le même geste ne trace pas une coupure, il DÉSIGNE
-          // une zone. Toute l'unité s'y met en joue et attend l'ordre de tir.
-          // C'est le point de RELÂCHEMENT qui fait l'objectif : on désigne un
-          // endroit, pas un couloir. Le glissé ne sert qu'à viser sans se
-          // heurter au clic droit bref, qui débarque et rembarque l'équipe.
-          if (unitOrder((s, ctx) => s.setEngagePoint(trenchB.x, trenchB.z, ctx))) {
-            audio.radio();
-            hud.radioMessage('Zone couverte, en joue - M pour ouvrir le feu');
-          }
-        } else if (len >= 10 && troops.setPlanLine(trenchA.x, trenchA.z, trenchB.x, trenchB.z, fire)) {
+        if (len >= 10 && troops.setPlanLine(trenchA.x, trenchA.z, trenchB.x, trenchB.z, fire)) {
           audio.radio();
           hud.radioMessage('Reçu, on creuse la coupure sur cette ligne');
         }
       } else {
         const st = troops.toggle(car);
-        escortUnitToggle(car.model, st === 'out');
+        escortTroopsToggle(st === 'out');
         audio.radio();
         hud.radioMessage(st === 'out' ? 'Équipe au sol, engagez !' : 'Repli, tout le monde à bord');
       }
@@ -1602,10 +1589,7 @@ window.addEventListener('mousemove', (e) => {
     const len = Math.hypot(dx, dz);
     if (len > 3) vtpDragged = true; // au-delà de 3 m : c'est un tracé, pas un tap
     if (len > 80) { trenchB.x = trenchA.x + dx / len * 80; trenchB.z = trenchA.z + dz / len * 80; }
-    if (vtpDragged) {
-      if (troops.outfit === 'tactique') sectorMarker.show(trenchB);
-      else dropMarker.show(trenchA, trenchB, worldTime, 3);
-    }
+    if (vtpDragged) dropMarker.show(trenchA, trenchB, worldTime, 3);
   }
   if (panning) {
     // « Attrape le monde » : le terrain suit le curseur, à l'échelle du zoom
@@ -1631,7 +1615,7 @@ window.addEventListener('mousemove', (e) => {
   camYaw -= e.movementX * 0.006;
   // Pitch autorisé SOUS l'horizon : la caméra vient alors buter au sol et la
   // visée se lève vers le ciel (contre-plongée) - voir updateCamera
-  camPitch = Math.min(1.25, Math.max(-0.55, camPitch + e.movementY * 0.005)); // Y inversé
+  if (!isoCam()) camPitch = Math.min(1.25, Math.max(-0.55, camPitch + e.movementY * 0.005)); // Y inversé
 });
 
 // Fait vivre le mode commandement : outils, marqueurs, focus caméra, HUD
@@ -1666,29 +1650,29 @@ function updateCommand(dt) {
       dropBadge.textContent = rtsSelection.length
         ? `${rtsSelection.length} sélectionné(s) - clic D : aller / arroser (sur le feu)`
         : 'Clic D : sélectionner (Maj : plusieurs)';
-      dropBadge.style.color = '#4a3524';
+      dropBadge.style.color = '#2a1f3d';
     } else if (cmdTool === 2) {
       if (canadair.busy || canadair2.busy) {
         dropBadge.textContent = 'Canadairs en mission';
-        dropBadge.style.color = '#5a6d8a';
+        dropBadge.style.color = '#5a4b73';
       } else {
         const cd = Math.max(canadair.cooldown, canadair2.cooldown);
         dropBadge.textContent = cd > 0 ? `Rechargement ${Math.ceil(cd)} s` : 'Prêts · clic D : tracer le largage';
-        dropBadge.style.color = cd > 0 ? '#a8690f' : '#3f7d4a';
+        dropBadge.style.color = cd > 0 ? '#c4520f' : '#3d7a2a';
       }
     } else if (cmdTool === 3) {
       if (heli.busy) {
         dropBadge.textContent = 'Hélico en mission';
-        dropBadge.style.color = '#5a6d8a';
+        dropBadge.style.color = '#5a4b73';
       } else {
         dropBadge.textContent = heli.cooldown > 0
           ? `Rechargement ${Math.ceil(heli.cooldown)} s`
           : 'Prêt · clic D : peindre la zone';
-        dropBadge.style.color = heli.cooldown > 0 ? '#a8690f' : '#3f7d4a';
+        dropBadge.style.color = heli.cooldown > 0 ? '#c4520f' : '#3d7a2a';
       }
     } else if (cmdTool === 4) {
       dropBadge.textContent = 'Clic D : foudre';
-      dropBadge.style.color = '#a8690f';
+      dropBadge.style.color = '#c4520f';
     }
   } else {
     dropBadge.style.display = 'none';
@@ -1936,7 +1920,8 @@ canvas.addEventListener('wheel', (e) => {
     cmdAlt = Math.min(CMD_ALT_MAX, Math.max(CMD_ALT_MIN, cmdAlt + e.deltaY * 0.14));
     clampCmdPan(); // dézoomer élargit le champ : la marge de panoramique se réduit
   } else {
-    camDist = Math.min(CAM_MAX_DIST, Math.max(CAM_MIN_DIST, camDist + e.deltaY * 0.013));
+    if (isoCam()) isoDist = Math.min(ISO_MAX_DIST, Math.max(ISO_MIN_DIST, isoDist * Math.exp(e.deltaY * 0.0012)));
+    else camDist = Math.min(CAM_MAX_DIST, Math.max(CAM_MIN_DIST, camDist + e.deltaY * 0.013));
   }
 }, { passive: false });
 
@@ -1947,8 +1932,10 @@ function lerpAngle(a, b, t) {
 }
 
 function desiredCamPos(target) {
-  const hd = camDist * Math.cos(camPitch);
-  const h = camDist * Math.sin(camPitch);
+  const d = isoCam() ? isoDist : camDist;
+  const p = isoCam() ? ISO_PITCH : camPitch;
+  const hd = d * Math.cos(p);
+  const h = d * Math.sin(p);
   return target.set(
     car.pos.x - Math.sin(camYaw) * hd,
     car.pos.y + h + 1.0,
@@ -2007,8 +1994,40 @@ const footPos = new THREE.Vector3();
 const footAim = new THREE.Vector3();
 const footDir = new THREE.Vector3();
 
+// Focale et plan lointain. En caméra haute, au-delà de la brume tout a la
+// couleur exacte du fond (même dégradé écran) : on y coupe donc le plan
+// lointain, et le frustum culling écarte les chunks qu'on ne verrait pas.
+// Le ciel suit (sa sphère doit rester DANS le frustum).
+const FAR_DEFAULT = 1400;
+// Feuillage ouvert autour du véhicule à l'écran (voir LEAF_SEE, terrain.js).
+// Rayons en hauteurs d'écran, inversement proportionnels à la distance caméra :
+// la trouée garde la même taille AUTOUR DU CAMION à tous les zooms.
+const _see = new THREE.Vector3();
+function updateSeeThrough() {
+  // Fumée effacée près de l'objectif en caméra haute (voir smokevol.js)
+  if (isoCam() && !commandMode && !foot.out && !fpsMode) smokeVolU.uCamFade.value.set(isoDist * 0.15, isoDist * 0.8);
+  else smokeVolU.uCamFade.value.set(0, 0.01);
+  if (commandMode || foot.out || fpsMode) { LEAF_SEE.z = 0; return; }
+  _see.set(car.pos.x, car.pos.y + 1.8, car.pos.z);
+  LEAF_SEE_DEPTH.value = _see.distanceTo(camera.position);
+  _see.project(camera);
+  const d = isoCam() ? isoDist : camDist * 4;
+  LEAF_SEE.set(_see.x * 0.5 + 0.5, _see.y * 0.5 + 0.5, 5 / d, 15 / d);
+}
+
+function setLens(fov, far = FAR_DEFAULT) {
+  if (camera.fov !== fov || Math.abs(camera.far - far) > 1) {
+    camera.fov = fov;
+    camera.far = far;
+    camera.updateProjectionMatrix();
+    sky.scale.setScalar(Math.min(800, far * 0.9));
+  }
+}
+
 function updateCamera(dt) {
   idleTime += dt;
+  // Vues embarquée, à pied et tactique : focale normale
+  if (commandMode || foot.out || fpsMode) setLens(CHASE_FOV);
   // Vue de commandement : montée rapide à la verticale du point d'intérêt
   // (camion, puis ligne de largage), légèrement inclinée pour garder du relief
   if (commandMode) {
@@ -2074,9 +2093,12 @@ function updateCamera(dt) {
     camera.lookAt(camLook);
     return;
   }
+  if (isoCam()) setLens(ISO_FOV, isoFog()[1] * 1.2);
+  else setLens(CHASE_FOV);
   // Recentrage doux derrière le camion quand on roule sans tenir le clic
-  // (désactivé pendant la visée : la caméra ne bouge pas sous le curseur)
-  if (!dragging && !aiming && idleTime > 0.7 && car.speed > 3) {
+  // (désactivé pendant la visée : la caméra ne bouge pas sous le curseur).
+  // Jamais en caméra haute : son angle fixe est tout l'intérêt.
+  if (!isoCam() && !dragging && !aiming && idleTime > 0.7 && car.speed > 3) {
     camYaw = lerpAngle(camYaw, car.heading, 1 - Math.exp(-1.6 * dt));
   }
   desiredCamPos(tmp);
@@ -2154,7 +2176,6 @@ function updateHUD(dt) {
   hudState.aiming = aiming;
   hudState.vehicle = car.model; // le pick-up affiche torche au lieu de lance
   hudState.troopsOut = troops.deployed; // libellé du clic droit du VTP
-  hudState.squadFiring = troops.firing;  // bascule du libellé de la touche M
   hudState.rescueOut = rescue.deployed; // libellé du clic droit de l'ambulance
   hudState.aboard = rescue.aboard;      // victimes à bord (ligne Secours)
   hudState.capacity = rescue.capacity;
@@ -2177,38 +2198,45 @@ function updateHUD(dt) {
 // (accordée à l'horizon pour l'effet « couches de sérigraphie »), soleil,
 // rebond d'ambiance, étalonnage (saturation + split-tone) et bloom. Le look
 // vient de la direction artistique, pas du GPU : ce sont juste des couleurs. ---
+// Préréglages repris du cycle jour/nuit du folio 2025 de Bruno Simon.
+//   sun/sunI  : couleur et intensité de la lumière (éclairé = couleur × sun)
+//   shadow    : couleur d'ombre (ombré = couleur × shadow) - portée par le
+//               ciel de l'HemisphereLight, voir stylize.js
+//   bounce    : rebond du sol sous les objets (sol de l'HemisphereLight)
+//   fog/fogB  : dégradé du fond, coin haut-gauche → coin bas-droit
+//   sunOff    : soleil relatif au camion - toujours HAUT (≥ ~38°) : avec le
+//               terminateur large de l'éclairage peint, un soleil rasant met
+//               déjà le sol plat dans l'ombre propre et tout vire au violet
+// skyTop/skyBottom ne servent plus qu'à l'immersion dans la fumée.
 const AMBIANCES = {
-  jour: { // journée Firewatch : brume un peu plus froide/dense (le lointain
-    // recule au lieu de délaver), étalonnage à peine plus affirmé.
-    skyTop: '#93b9d6', skyBottom: '#e6ebd9', fog: '#cdd6d0',
-    sun: '#ffe2aa', sunI: 2.75, hemiSky: '#dfe9f0', hemiGround: '#7d8a4f', hemiI: 0.98,
-    sunOff: [90, 85, 40],
-    warm: '#ffeed2', cool: '#dbe6e8', sat: 1.15, contrast: 1.035, bloom: 0.4,
+  jour: {
+    sun: '#ffd2c2', sunI: 1.2, shadow: '#6d3fff', bounce: '#b8b62e',
+    fog: '#00ffff', fogB: '#9b89ff', skyTop: '#00ffff', skyBottom: '#9b89ff',
+    sunOff: [55, 115, 63], bloom: 0.25,
   },
-  doree: { // fin d'après-midi : lumière rasante ambrée, brume dorée
-    skyTop: '#7ea6c9', skyBottom: '#ffd9a0', fog: '#f2c88f',
-    sun: '#ffc26b', sunI: 2.6, hemiSky: '#ffd9b0', hemiGround: '#8f7a4a', hemiI: 1.0,
-    sunOff: [115, 50, 28],
-    warm: '#ffe3c0', cool: '#d8e0f0', sat: 1.25, contrast: 1.04, bloom: 0.5,
+  doree: { // aube du folio : lumière saumon, ombres framboise
+    sun: '#ffa882', sunI: 1.2, shadow: '#db004f', bounce: '#b8962e',
+    fog: '#f885ff', fogB: '#ff7d24', skyTop: '#f885ff', skyBottom: '#ff7d24',
+    sunOff: [90, 95, 45], bloom: 0.3,
   },
-  crepuscule: { // soleil couchant : ciel peche/pourpre, ombres violacees -
-    // le rebond au sol reste NEUTRE (brun) pour ne pas noyer la scene de rouge
-    skyTop: '#6e5a7a', skyBottom: '#ff9d5c', fog: '#d98a63',
-    sun: '#ffb060', sunI: 2.0, hemiSky: '#c98a70', hemiGround: '#4a4238', hemiI: 1.0,
-    sunOff: [125, 34, 22], night: true,
-    warm: '#ffd9b0', cool: '#8a7a9e', sat: 1.15, contrast: 1.04, bloom: 0.55,
+  crepuscule: {
+    sun: '#ff8181', sunI: 1.2, shadow: '#4e009c', bounce: '#7a5a3a',
+    fog: '#3e53ff', fogB: '#ff4ce4', skyTop: '#3e53ff', skyBottom: '#ff4ce4',
+    sunOff: [105, 85, 40], night: true, bloom: 0.35,
   },
-  nuit: { // nuit de pleine lune : bleus profonds, phares et gyros font la scene
-    skyTop: '#0e1826', skyBottom: '#26314a', fog: '#20293c',
-    sun: '#a9c4e8', sunI: 0.85, hemiSky: '#2e3d58', hemiGround: '#1e2419', hemiI: 0.55,
-    sunOff: [60, 100, 30], night: true,
-    warm: '#c8d2e8', cool: '#9aa8cc', sat: 0.85, contrast: 1.03, bloom: 0.6,
+  nuit: {
+    sun: '#3240ff', sunI: 3.8, shadow: '#2f00db', bounce: '#1e2440',
+    fog: '#10266f', fogB: '#490a42', skyTop: '#10266f', skyBottom: '#490a42',
+    sunOff: [45, 120, 40], night: true, bloom: 0.45,
   },
 };
 
 // Position du soleil relative au camion : plus il est bas (Y faible), plus
 // les ombres s'allongent et structurent l'image - réglé par l'ambiance
 const sunOff = new THREE.Vector3(90, 85, 40);
+// Repère de la lumière, pour caler la carte d'ombres sur ses texels (boucle)
+const _shX = new THREE.Vector3(), _shY = new THREE.Vector3(), _shZ = new THREE.Vector3();
+const _UP = new THREE.Vector3(0, 1, 0);
 
 // --- Immersion « dans l'incendie » : superposée à l'ambiance de base. Quand le
 // joueur est cerné par un grand feu (beaucoup de cellules en flamme à portée),
@@ -2217,8 +2245,8 @@ const sunOff = new THREE.Vector3(90, 85, 40);
 // étouffé par la fumée. On garde une copie des valeurs de base posées par
 // applyAmbiance puis on lerp vers ce look selon la densité de feu. ---
 const atmoBase = {
-  fog: new THREE.Color(), skyTop: new THREE.Color(), skyBottom: new THREE.Color(),
-  warm: new THREE.Color(), cool: new THREE.Color(), sat: 1, contrast: 1.1,
+  fog: new THREE.Color(), fogB: new THREE.Color(), skyTop: new THREE.Color(), skyBottom: new THREE.Color(),
+  warm: new THREE.Color(1, 1, 1), cool: new THREE.Color(1, 1, 1), sat: 1, contrast: 1, // étalonnage neutre
 };
 const SMOKE_ATMO = {
   fog: new THREE.Color('#93745a'), skyTop: new THREE.Color('#6a5240'),
@@ -2245,37 +2273,33 @@ function applyAmbiance(name) {
   brigade.setLights(car.lightsOn);
   sky.material.uniforms.top.value.set(a.skyTop);
   sky.material.uniforms.bottom.value.set(a.skyBottom);
-  horizonColor.set(a.skyBottom);
-  scene.fog.color.set(a.fog);
+  scene.fog.color.set(a.fog); // = horizonColor (même objet)
+  setFogB(_atmoTmp.set(a.fogB));
   sun.color.set(a.sun);
   sun.intensity = a.sunI;
-  hemi.color.set(a.hemiSky);
-  hemi.groundColor.set(a.hemiGround);
-  hemi.intensity = a.hemiI;
-  gradePass.uniforms.warm.value.set(a.warm);
-  gradePass.uniforms.cool.value.set(a.cool);
-  gradePass.uniforms.saturation.value = a.sat;
-  gradePass.uniforms.contrast.value = a.contrast ?? 1.1;
+  hemi.color.set(a.shadow);
+  hemi.groundColor.set(a.bounce);
+  hemi.intensity = 1;
   bloom.strength = a.bloom;
   // Mémorise le look de base : l'immersion incendie s'y superpose chaque frame
   atmoBase.fog.set(a.fog);
+  atmoBase.fogB.set(a.fogB);
   atmoBase.skyTop.set(a.skyTop);
   atmoBase.skyBottom.set(a.skyBottom);
-  atmoBase.warm.set(a.warm);
-  atmoBase.cool.set(a.cool);
-  atmoBase.sat = a.sat;
-  atmoBase.contrast = a.contrast ?? 1.1;
+}
+
+// Portée de brume hors immersion : calée sur la caméra haute, sinon lointaine
+function baseFog() {
+  return isoCam() && !fpsMode && !foot.out ? isoFog() : [70, 355];
 }
 
 // Rétablit l'ambiance de base (aucune immersion) - vue tactique et hors-feu.
 function restoreBaseAtmo(wideFog) {
-  scene.fog.near = wideFog ? 600 : 70;
-  scene.fog.far = wideFog ? Math.max(2600, cmdAlt * 12) : 355;
+  const [fn, ff] = baseFog();
+  scene.fog.near = wideFog ? 600 : fn;
+  scene.fog.far = wideFog ? Math.max(2600, cmdAlt * 12) : ff;
   scene.fog.color.copy(atmoBase.fog);
-  sky.material.uniforms.top.value.copy(atmoBase.skyTop);
-  sky.material.uniforms.bottom.value.copy(atmoBase.skyBottom);
-  horizonColor.copy(atmoBase.skyBottom);
-  renderer.toneMappingExposure = BASE_EXPOSURE;
+  setFogB(atmoBase.fogB);
   gradePass.uniforms.warm.value.copy(atmoBase.warm);
   gradePass.uniforms.cool.value.copy(atmoBase.cool);
   gradePass.uniforms.saturation.value = atmoBase.sat;
@@ -2310,13 +2334,22 @@ function updateFireAtmosphere(dt) {
   else if (k < 0.15 && immLightsSaved !== null) { setAllLights(immLightsSaved); immLightsSaved = null; }
   if (k < 0.003) { restoreBaseAtmo(false); return; }
   // Visibilité réduite mais pas étouffante quand on est dans la fumée
-  scene.fog.near = 70 + (20 - 70) * k;
-  scene.fog.far = 355 + (150 - 355) * k;
+  const [fn, ff] = baseFog();
+  if (isoCam() && !fpsMode && !foot.out) {
+    // Caméra haute : elle est à ~50 m du camion. Resserrer la brume à 20 m
+    // comme au ras du sol noyait TOUT l'écran dans le brun - on ne fait que
+    // rapprocher un peu le voile, la teinte roussie porte l'ambiance.
+    scene.fog.near = fn * (1 - 0.3 * k);
+    scene.fog.far = ff * (1 - 0.12 * k);
+  } else {
+    scene.fog.near = fn + (Math.min(fn, 20) - fn) * k;
+    scene.fog.far = ff + (Math.min(ff, 150) - ff) * k;
+  }
   scene.fog.color.copy(atmoBase.fog).lerp(SMOKE_ATMO.fog, k * 0.85);
+  setFogB(_atmoTmp.copy(atmoBase.fogB).lerp(SMOKE_ATMO.skyBottom, k * 0.85));
   // Ciel : horizon embrasé, à peine assombri
   sky.material.uniforms.top.value.copy(atmoBase.skyTop).lerp(SMOKE_ATMO.skyTop, k);
   sky.material.uniforms.bottom.value.copy(atmoBase.skyBottom).lerp(SMOKE_ATMO.skyBottom, k);
-  horizonColor.copy(sky.material.uniforms.bottom.value);
   // Étalonnage roux, assombrissement TRÈS léger (la fumée teinte, elle n'éteint pas)
   renderer.toneMappingExposure = BASE_EXPOSURE * (1 - 0.07 * k);
   gradePass.uniforms.warm.value.copy(atmoBase.warm).lerp(SMOKE_ATMO.warm, k);
@@ -2351,6 +2384,7 @@ function applySetting(key) {
       terrain.update(car.pos.x, car.pos.z, 100);
       break;
     case 'renderScale': applyRenderSize(); break;
+    case 'autoRes': dynScale = 100; applyRenderSize(); break;
     case 'ao': updateGtaoMode(); break;
     case 'dof': updateGtaoMode(); break;
     case 'chromatic': gradePass.uniforms.ca.value = settings.chromatic ? 1 : 0; break;
@@ -2368,7 +2402,6 @@ function applySetting(key) {
       composerTarget.dispose(); // le framebuffer se recrée avec le bon échantillonnage
       break;
     case 'fireQuality': applyFireQuality(); break;
-    case 'vanUnlocked': applyVanUnlocked(); break;
     case 'spawnBiome': respawnBiome(settings.spawnBiome); break;
     case 'volMaster':
     case 'volSfx':
@@ -2395,7 +2428,13 @@ function respawnBiome(b) {
 }
 
 const settingsUI = new SettingsUI(applySetting, (p) => { paused = p; audio.setPaused(p); });
-for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeComp', 'convoyComp', 'renderScale', 'ao', 'dof', 'chromatic', 'shadowHigh', 'msaa', 'volMaster', 'vanUnlocked']) applySetting(k);
+settingsUI.setGpuInfo(GPU_NAME, GPU_INTEGRATED, GPU_SOFTWARE);
+if (GPU_INTEGRATED) {
+  setTimeout(() => hud.radioMessage(GPU_SOFTWARE
+    ? 'Aucune accélération graphique - voir ⚙ Graphismes'
+    : 'Puce graphique intégrée - voir ⚙ Graphismes'), 4000);
+}
+for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'canadairCd', 'heliCd', 'brigadeComp', 'convoyComp', 'renderScale', 'ao', 'dof', 'chromatic', 'shadowHigh', 'msaa', 'volMaster']) applySetting(k);
 
 // --- Chauffe complète au lancement (anti-freeze, comme l'écran
 // « compilation des shaders » des vrais jeux) ---
@@ -2431,7 +2470,7 @@ for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'ca
   // TOUS les modèles - sinon le premier changement d'une escorte reconstruit
   // un camion entier en pleine partie (gros freeze). Les escortes passent
   // toutes au même modèle à chaque étape : une seule frame les uploade toutes.
-  for (const m of ['ccf', 'pickup', 'vtp', 'van', 'ambu']) {
+  for (const m of ['ccf', 'pickup', 'vtp', 'ambu']) {
     car.setModel(m);
     for (const t of convoy.pool) t.setModel(m);
     if (car.torchFx) car.torchFx.group.visible = true; // flamme uploadée aussi
@@ -2465,7 +2504,7 @@ for (const k of ['ambiance', 'wind', 'autoFire', 'fireDist', 'autoCanadair', 'ca
 const BUILD_ID = `${import.meta.env.MODE} · ${import.meta.url.split('/').pop().split('?')[0]}`;
 console.info('%c[pyreline] build : ' + BUILD_ID, 'color:#d81f27;font-weight:bold');
 
-window.__pyr = { fire, water, car, convoy, troops, escortTroops, brigade, rescue, camera, renderer, composer, sectorMarker, settings, applySetting, vehicleWheel, build: BUILD_ID,
+window.__pyr = { fire, water, car, convoy, troops, escortTroops, brigade, rescue, camera, renderer, composer, settings, applySetting, vehicleWheel, build: BUILD_ID,
   igniteFront(d = 45) { const z = car.pos.z + d; for (let i = 0; i < 22; i++) fire.ignite(car.pos.x + (Math.random() - 0.5) * 30, z + (Math.random() - 0.5) * 30); },
   get command() { return commandMode; } };
 
@@ -2474,9 +2513,29 @@ const clock = new THREE.Clock();
 
 let worldTime = 0;
 
+// Moyenne glissante du temps de frame ; un palier de 10 % au plus toutes les
+// 3 s (redimensionner les cibles de rendu coûte une image). L'hystérésis
+// 25 ms / 19 ms évite le pompage, et laisse remonter même à 60 Hz synchro.
+let frameEma = 1 / 60, autoResWait = 4;
+function updateAutoRes(rawDt) {
+  frameEma += (rawDt - frameEma) * 0.05;
+  autoResWait -= rawDt;
+  if (!settings.autoRes || paused || autoResWait > 0) return;
+  let next = dynScale;
+  if (frameEma > 0.025 && dynScale > 50) next = dynScale - 10;
+  else if (frameEma < 0.019 && dynScale < settings.renderScale) next = dynScale + 10;
+  if (next !== dynScale) {
+    dynScale = next;
+    applyRenderSize();
+    autoResWait = 3;
+  }
+}
+
 function loop() {
   requestAnimationFrame(loop);
-  const dt = Math.min(clock.getDelta(), 1 / 30);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 1 / 30);
+  updateAutoRes(Math.min(rawDt, 0.25));
   const tSim = performance.now();
 
   // Multijoueur : tourne MÊME en pause - les équipiers continuent de jouer
@@ -2521,12 +2580,9 @@ function loop() {
       const t = convoy.trucks[i];
       const vtpSq = escortTroops[i];
       const ambuSq = rescue.squads[i + 1];
-      const onVtp = !!t && (t.model === 'vtp' || t.model === 'van') && convoy.active;
+      const onVtp = !!t && t.model === 'vtp' && convoy.active;
       const onAmbu = !!t && t.model === 'ambu' && convoy.active;
       if (onVtp) {
-        // La tenue de l'escorte suit SON fourgon : agents en van, sapeurs en
-        // VTP. Sans ça une escorte banalisée débarquait des pompiers à la pelle.
-        vtpSq.setOutfit(t.model === 'van' ? 'tactique' : 'feu');
         vtpSq.update(dt, fire, t);
         t.doorOpen = vtpSq.doorOpen();
       } else if (vtpSq.deployed) {
@@ -2542,13 +2598,7 @@ function loop() {
       }
     }
     // Porte coulissante asservie à l'équipe : ouverte dès qu'elle est dehors
-    if (car.model === 'vtp' || car.model === 'van') {
-      car.doorOpen = troops.doorOpen();
-      // Le van banalisé débarque des agents d'unité spéciale, pas des sapeurs.
-      // setOutfit ne fait rien si la tenue est déjà la bonne ou si l'équipe
-      // est dehors : l'appeler à chaque frame ne coûte qu'une comparaison.
-      troops.setOutfit(car.model === 'van' ? 'tactique' : 'feu');
-    }
+    if (car.model === 'vtp') car.doorOpen = troops.doorOpen();
     // Battants arrière de l'ambulance asservis à l'équipe de secours
     if (car.model === 'ambu') car.doorOpen = rescue.doorOpen();
     fire.travel = distance;
@@ -2570,6 +2620,7 @@ function loop() {
     updateGrassPushers();
     updateCloudBank(dt, worldTime);
     updateCamera(dt);
+    updateSeeThrough();
     // APRÈS la caméra : la lance se tient devant l'objectif et le repère « F »
     // se tourne vers lui. Avant, ils traînaient d'une image.
     foot.placeViewmodel(camera, commandMode);
@@ -2582,9 +2633,37 @@ function loop() {
       ambiance: settings.ambiance,
     });
 
-    // Le soleil et le ciel suivent la voiture pour des ombres toujours nettes
-    sun.position.set(car.pos.x + sunOff.x, car.pos.y + sunOff.y, car.pos.z + sunOff.z);
-    sun.target.position.copy(car.pos);
+    // Le soleil et le ciel suivent la voiture pour des ombres toujours nettes.
+    // Caméra haute : la carte d'ombres ne couvre que ce que montre le cadre
+    // (il s'étend d'environ 1,2 × la distance caméra autour du camion) - même
+    // résolution sur deux à trois fois moins de surface, ombres plus nettes.
+    // Taille arrondie par paliers de 6 m : la faire varier en continu au zoom
+    // changerait la taille du texel à chaque image (bords d'ombre qui grouillent).
+    {
+      const half = isoCam() && !commandMode && !fpsMode && !foot.out
+        ? Math.min(90, Math.max(36, Math.ceil(isoDist * 1.25 / 6) * 6)) : 90;
+      const sc = sun.shadow.camera;
+      if (sc.right !== half) {
+        sc.left = sc.bottom = -half;
+        sc.right = sc.top = half;
+        sc.updateProjectionMatrix();
+      }
+      // CALAGE SUR LA GRILLE DE TEXELS. En suivant le camion au centimètre, la
+      // carte d'ombres glissait d'une fraction de texel à chaque image : chaque
+      // bord d'ombre se ré-échantillonnait autrement, et les milliers de brins
+      // d'herbe qui reçoivent ces ombres scintillaient en petits flashs. On
+      // n'avance donc le cadre de l'ombre que par texels entiers, dans le plan
+      // de la lumière ; la profondeur (axe du soleil) reste libre.
+      const texel = (2 * half) / sun.shadow.mapSize.x;
+      _shZ.copy(sunOff).normalize();
+      _shX.crossVectors(_UP, _shZ).normalize();
+      _shY.crossVectors(_shZ, _shX);
+      const px = Math.round(car.pos.dot(_shX) / texel) * texel;
+      const py = Math.round(car.pos.dot(_shY) / texel) * texel;
+      sun.target.position.copy(_shX).multiplyScalar(px)
+        .addScaledVector(_shY, py).addScaledVector(_shZ, car.pos.dot(_shZ));
+      sun.position.copy(sun.target.position).add(sunOff);
+    }
     sky.position.copy(camera.position);
     updateClouds(car.pos.x, car.pos.z);
     gradePass.uniforms.time.value = worldTime;

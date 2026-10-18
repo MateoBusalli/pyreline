@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getNoise3D, NOISE_ROT_GLSL } from './noise3d.js';
 import { fireFieldU, FIELD_CELL, FIELD_N } from './firefield.js';
+import { sceneDepthU, SCENE_DEPTH_GLSL } from './volpass.js';
 
 // ===== Le MUR de feu : un seul volume continu, découpé en fenêtres =====
 //
@@ -45,6 +46,7 @@ import { fireFieldU, FIELD_CELL, FIELD_N } from './firefield.js';
 
 export const flameVolU = {
   ...fireFieldU,          // champ de feu partagé (couverture, hauteur, sol)
+  ...sceneDepthU,         // profondeur du décor : le rayon s'y arrête (volpass.js)
   uNoise3: { value: null },
   uTime: { value: 0 },
   // Échelle du champ de turbulence (m⁻¹). 1/0.062 ≈ 16 m de tuile, donc des
@@ -208,6 +210,7 @@ uniform vec2 uLean;
 uniform float uAbsorb;
 uniform float uGlow;
 uniform float uStepM;
+${SCENE_DEPTH_GLSL}
 
 in vec3 vCenter;
 in vec3 vRad;
@@ -259,6 +262,22 @@ void main() {
   vec3 tmin = min(ta, tb), tmax = max(ta, tb);
   float t0 = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
   float t1 = min(tmax.x, min(tmax.y, tmax.z));
+  // Le rayon s'arrête sur le décor : un camion plongé dans le brasier n'est
+  // plus recouvert par les flammes qui brûlent DERRIÈRE lui. SAUF au ras du
+  // sol : l'herbe, le blé, les buissons bas sont ce qui BRÛLE, ils sont dans le
+  // feu et non devant. S'arrêter sur leurs lames effaçait presque toute la
+  // nappe, et entièrement les flammes basses d'un contre-feu - la traînée du
+  // pick-up n'était plus qu'une lueur. Sous 1,3 m du pied du feu, le rayon
+  // continue donc jusqu'au sol.
+  {
+    float tSc = pyrSceneT(rd);
+    if (tSc < t1) {
+      vec3 ps = ro + rd * tSc;
+      float gy = uFireY0 + fieldAt(ps.xz).a * uFireYSpan;
+      if (ps.y < gy + 1.3 && rd.y < -0.05) tSc = max(tSc, (gy - ro.y) / rd.y);
+    }
+    t1 = min(t1, tSc);
+  }
   if (t1 <= t0) discard;
 
   // Grille d'échantillonnage GLOBALE : les t sont des multiples du pas, comptés

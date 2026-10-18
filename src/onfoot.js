@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { heightAt } from './terrain.js';
 import { buildTrooper } from './troops.js';
+import { toVolumeLayer } from './volpass.js';
 
 // ============================ POMPIER À PIED ================================
 // Le joueur descend du CCF, va décrocher la lance à l'arrière et attaque au
@@ -230,6 +231,7 @@ function buildPrompt() {
     })
   );
   m.renderOrder = 900; // par-dessus la carrosserie : c'est un repère, pas un objet
+  toVolumeLayer(m);    // et à travers flammes et fumée (volpass.js)
   m.visible = false;
   return m;
 }
@@ -408,7 +410,7 @@ export class Firefighter {
   }
 
   nearSquadDoor(car) {
-    if (car.model !== 'vtp' && car.model !== 'van' && car.model !== 'ambu') return false;
+    if (car.model !== 'vtp' && car.model !== 'ambu') return false;
     this.squadDoor(car, this._v);
     return Math.hypot(this._v.x - this.pos.x, this._v.z - this.pos.z) < 3.6;
   }

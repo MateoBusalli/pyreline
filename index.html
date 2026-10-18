@@ -7,13 +7,114 @@
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
-  <!-- Écran de chargement : affiché immédiatement, retiré par main.js une
-       fois le monde généré et les shaders chauffés -->
+  <!-- Écran de chargement : une pinède landaise en feu au crépuscule, la
+       piste DFCI au premier plan. Les trois plans de forêt sont
+       générés par le petit script ci-dessous (pins maritimes : long fût, houppier
+       en parasol). Tout ce qui bouge est animé en transform/opacity sur des
+       éléments HTML : ce sont les seules animations qui continuent de tourner
+       pendant que le chargement monopolise le thread principal. Retiré en fondu
+       par main.js. -->
   <div id="boot">
-    <div class="boot-title">PYRELINE</div>
-    <div class="boot-sub">Chargement des shaders…</div>
-    <div class="boot-bar"><span></span></div>
+    <div class="bk-stage">
+      <svg class="bk-layer" viewBox="0 0 1600 900" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="bkSky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#2a1f3d"/>
+            <stop offset="0.38" stop-color="#7a2f5e"/>
+            <stop offset="0.66" stop-color="#e2553a"/>
+            <stop offset="0.82" stop-color="#ff9a4a"/>
+          </linearGradient>
+        </defs>
+        <rect width="1600" height="900" fill="url(#bkSky)"/>
+        <circle cx="390" cy="470" r="88" fill="#ff6a3a"/>
+        <circle cx="376" cy="458" r="70" fill="#ffd27a" opacity="0.35"/>
+        <path d="M0 600 C 220 560, 420 585, 640 560 S 1080 545, 1300 570 S 1520 555, 1600 565 V 900 H 0 Z" fill="#b2456a"/>
+        <g id="bkFar" fill="#8a3563"></g>
+      </svg>
+      <div class="bk-smoke" aria-hidden="true">
+        <i style="--d:0s;--x:0"></i><i style="--d:-1.2s;--x:1"></i><i style="--d:-2.4s;--x:-1"></i>
+        <i style="--d:-3.6s;--x:0.5"></i><i style="--d:-4.8s;--x:-0.5"></i><i style="--d:-6s;--x:1.2"></i>
+        <i style="--d:-7.2s;--x:-1.1"></i><i style="--d:-8.4s;--x:0.2"></i>
+        <i style="--d:-0.6s;--x:-0.3"></i><i style="--d:-3s;--x:0.8"></i>
+        <i style="--d:-5.4s;--x:-0.8"></i><i style="--d:-7.8s;--x:0.6"></i>
+      </div>
+      <svg class="bk-layer" viewBox="0 0 1600 900" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <radialGradient id="bkGlow" cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0" stop-color="#ffb35a" stop-opacity="0.85"/>
+            <stop offset="0.55" stop-color="#ff8a3d" stop-opacity="0.45"/>
+            <stop offset="1" stop-color="#ff8a3d" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <ellipse cx="1220" cy="660" rx="520" ry="170" fill="url(#bkGlow)"/>
+        <g id="bkMid" fill="#4a2350"></g>
+      </svg>
+      <div class="bk-fire" aria-hidden="true"></div>
+      <div class="bk-embers" aria-hidden="true"></div>
+      <svg class="bk-layer" viewBox="0 0 1600 900" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M0 735 C 300 715, 700 728, 1000 712 S 1450 722, 1600 715 V 900 H 0 Z" fill="#2a1f3d"/>
+        <path d="M60 900 C 300 820, 700 760, 1180 724 L 1240 726 C 820 770, 520 830, 420 900 Z" fill="#f0a254"/>
+        <path d="M60 900 C 300 820, 700 760, 1180 724 L 1196 724 C 760 768, 380 830, 160 900 Z" fill="#c27a3c"/>
+        <g id="bkNear" fill="#1b1328"></g>
+      </svg>
+      <div class="bk-title">
+        <div class="bk-name">PYRELINE</div>
+        <div class="bk-hachures"></div>
+      </div>
+      <div class="bk-load hand-on-scene">chargement<span class="bk-dots"><i>.</i><i>.</i><i>.</i></span></div>
+    </div>
   </div>
+  <script>
+    // Plans de forêt : pins maritimes (fût long et penché, houppier en
+    // parasol de quelques ellipses), sous-bois en bourrelets. Tirage
+    // déterministe : la même forêt à chaque lancement.
+    (function () {
+      var NS = 'http://www.w3.org/2000/svg', seed = 7;
+      var rnd = function () { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      function el(tag, attrs, parent) {
+        var e = document.createElementNS(NS, tag);
+        for (var k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e); return e;
+      }
+      function pine(g, x, base, h, s) {
+        var lean = (rnd() - 0.5) * h * 0.18, top = base - h;
+        el('path', { d: 'M' + (x - 2.2 * s) + ' ' + base + ' Q ' + (x + lean * 0.4) + ' ' + (base - h * 0.5) + ' ' + (x + lean - 1.2 * s) + ' ' + (top + 8 * s) +
+          ' L ' + (x + lean + 1.2 * s) + ' ' + (top + 8 * s) + ' Q ' + (x + lean * 0.4 + 2 * s) + ' ' + (base - h * 0.5) + ' ' + (x + 2.2 * s) + ' ' + base + ' Z' }, g);
+        var cx = x + lean, w = (26 + rnd() * 14) * s;
+        for (var i = 0; i < 4; i++) {
+          el('ellipse', { cx: cx + (i - 1.5) * w * 0.42 + (rnd() - 0.5) * 6 * s, cy: top + (rnd() - 0.4) * 9 * s, rx: w * (0.42 + rnd() * 0.22), ry: w * (0.2 + rnd() * 0.1) }, g);
+        }
+      }
+      function scrub(g, y0, amp, step) {
+        var d = 'M0 900 V ' + y0;
+        for (var x = 0; x <= 1600; x += step) d += ' Q ' + (x + step / 2) + ' ' + (y0 - amp * (0.6 + rnd() * 0.8)) + ' ' + (x + step) + ' ' + y0;
+        el('path', { d: d + ' V 900 Z' }, g);
+      }
+      var far = document.getElementById('bkFar'), mid = document.getElementById('bkMid'), near = document.getElementById('bkNear');
+      for (var x = -20; x < 1640; x += 26 + rnd() * 22) pine(far, x, 600 + rnd() * 10, 70 + rnd() * 50, 0.7);
+      scrub(far, 610, 16, 40);
+      for (x = -40; x < 1660; x += 55 + rnd() * 60) pine(mid, x, 712, 150 + rnd() * 90, 1.25);
+      scrub(mid, 712, 26, 70);
+      pine(near, 70, 900, 760, 3.6); pine(near, 1520, 900, 820, 3.8); pine(near, 1395, 900, 600, 2.6);
+      // Front de flammes et braises : positions tirées une fois
+      var fire = document.querySelector('.bk-fire'), emb = document.querySelector('.bk-embers');
+      var FLAME = '<svg viewBox="0 0 60 120"><path d="M30 120 C 4 112, 2 78, 18 50 C 24 70, 30 72, 30 58 C 30 36, 40 18, 34 0 C 56 26, 62 62, 52 94 C 48 108, 40 118, 30 120 Z" fill="#e5372a"/>' +
+        '<path d="M30 118 C 14 112, 12 90, 22 72 C 26 84, 32 84, 32 74 C 34 60, 40 52, 40 42 C 52 64, 52 88, 46 104 C 42 112, 36 118, 30 118 Z" fill="#ff8a3d"/>' +
+        '<path d="M30 116 C 22 112, 20 100, 26 90 C 30 98, 34 96, 36 88 C 42 98, 42 108, 38 112 C 36 115, 33 116, 30 116 Z" fill="#ffcf33"/></svg>';
+      for (var i = 0; i < 16; i++) {
+        var f = document.createElement('i');
+        var fx = 880 + i * 44 + (rnd() - 0.5) * 30, fh = 0.6 + rnd() * 0.9;
+        f.style.cssText = 'left:' + (fx / 16) + '%;--h:' + fh.toFixed(2) + ';--t:' + (0.35 + rnd() * 0.35).toFixed(2) + 's;--d:-' + rnd().toFixed(2) + 's';
+        f.innerHTML = FLAME;
+        fire.appendChild(f);
+      }
+      for (i = 0; i < 18; i++) {
+        var e = document.createElement('i');
+        e.style.cssText = 'left:' + (56 + rnd() * 34).toFixed(1) + '%;--t:' + (2.4 + rnd() * 2.6).toFixed(2) + 's;--d:-' + (rnd() * 5).toFixed(2) + 's;--x:' + ((rnd() - 0.7) * 260).toFixed(0) + 'px';
+        emb.appendChild(e);
+      }
+    })();
+  </script>
   <div id="hud">
     <div id="compass"></div>
     <div id="canadair"></div>
@@ -24,7 +125,7 @@
   <div id="dash"></div>
   <div id="toolbar"></div>
   <div id="controls"></div>
-  <div id="controlsHint">H - commandes</div>
+  <div id="controlsHint">H : commandes</div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
