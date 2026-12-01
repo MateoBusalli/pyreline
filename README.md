@@ -55,3 +55,10 @@ Le build est entièrement statique (aucun serveur, aucune requête externe) : n'
 
 - **Sans repo** : `npx wrangler pages deploy dist`
 - **Avec repo Git** (privé ou public) : connecter le repo, build command `npm run build`, output `dist`
+
+## Licence
+
+Copyright (c) 2026 Matéo Busalli.
+
+Code distribué sous licence **GNU AGPL-3.0-or-later** (voir `LICENSE`).
+Toute réutilisation, y compris servie sur le réseau, doit rouvrir son code source.
